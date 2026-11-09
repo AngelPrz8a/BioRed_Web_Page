@@ -1,7 +1,7 @@
 "use client";
 
 import { Moon, Sun, SunMoon } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { cn } from "@/lib/cn";
 
 type Theme = "auto" | "light" | "dark";
@@ -59,6 +59,10 @@ export function ThemeSwitcher({
 }) {
   const theme = useSyncExternalStore(subscribeToTheme, getTheme, getServerTheme);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
   const currentIndex = OPTIONS.findIndex((option) => option.value === theme);
   const currentOption = OPTIONS[currentIndex] ?? OPTIONS[0];
   const CompactIcon = currentOption.icon;
@@ -66,7 +70,7 @@ export function ThemeSwitcher({
   return (
     <div
       className={cn(
-        "flex w-full flex-col items-start gap-2.5",
+        "flex w-full flex-col items-start",
         compact && "lg:items-center",
       )}
     >

@@ -18,8 +18,14 @@ type HeaderProps = {
 export function Header({ user, homeHref = "/" }: HeaderProps) {
   const { collapsed, mobileOpen, toggleSidebar } = useShell();
   const [compact, setCompact] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(false);
 
   useEffect(() => {
+    const desktopQuery = window.matchMedia("(min-width: 64rem)");
+    const updateViewport = () => setIsDesktop(desktopQuery.matches);
+    updateViewport();
+    desktopQuery.addEventListener("change", updateViewport);
+
     const updateHeaderSize = () => {
       const isCompact = window.scrollY > 24;
       setCompact(isCompact);
@@ -33,6 +39,7 @@ export function Header({ user, homeHref = "/" }: HeaderProps) {
     window.addEventListener("scroll", updateHeaderSize, { passive: true });
 
     return () => {
+      desktopQuery.removeEventListener("change", updateViewport);
       window.removeEventListener("scroll", updateHeaderSize);
       document.documentElement.style.removeProperty("--header-height");
     };
@@ -78,8 +85,16 @@ export function Header({ user, homeHref = "/" }: HeaderProps) {
         <button
           type="button"
           onClick={toggleSidebar}
-          aria-label={collapsed ? "Expandir menú" : "Contraer menú"}
-          aria-expanded={mobileOpen || !collapsed}
+          aria-label={
+            isDesktop
+              ? collapsed
+                ? "Expandir menú"
+                : "Contraer menú"
+              : mobileOpen
+                ? "Cerrar menú"
+                : "Abrir menú"
+          }
+          aria-expanded={isDesktop ? !collapsed : mobileOpen}
           aria-controls="menu-lateral"
           className={cn(
             "flex shrink-0 items-center justify-center rounded-brand border border-border bg-surface-subtle transition-[size] duration-200",
