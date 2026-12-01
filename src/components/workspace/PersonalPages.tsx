@@ -6,6 +6,13 @@ import { GroupDirectoryPage } from "@/components/groups/GroupPages";
 import {
   getPublicCatalogData,
   getAuthorizedModuleForUser,
+  getGroupJoinStatus,
+  getUserGroupCreationStatus,
+  listManageableModules,
+  isModuleOwner,
+  listActiveUserLabels,
+  listPersonalModules,
+  listPersonalVisualizationSources,
   listUserModuleAccess,
   listPersonalRequests,
   listGroupsForUser,
@@ -16,9 +23,22 @@ import {
 import { getSessionUser } from "@/lib/server/authorization";
 import {
   GroupMembershipRequestForm,
+  CreateGroupForm,
+  CoordinatorRoleRequestForm,
   GroupRoleRequestForm,
   ModuleAccessRequestForm,
 } from "./RequestForms";
+import {
+  CreateModuleForm,
+  ManageModuleControls,
+} from "@/components/modules/ModuleActions";
+import { VisualizationCreateForm } from "@/components/modules/VisualizationCreateForm";
+import { StationRegistrationForm } from "@/components/modules/StationRegistrationForm";
+import { StationKeyRotationButton } from "@/components/modules/StationKeyRotationButton";
+import { RefreshDataButton } from "@/components/modules/RefreshDataButton";
+import { TelemetryDashboard } from "@/components/telemetry/TelemetryViews";
+import type { TelemetryChartType } from "@/components/telemetry/TelemetryViews";
+import { listTelemetryPoints, SENSOR_MODELS } from "@/lib/server/telemetry-store";
 
 const base = "/espacio";
 
@@ -29,6 +49,7 @@ function PageHeader({
   backLabel = "Mi resumen",
   breadcrumbHref = base,
   breadcrumbLabel = "Mi espacio",
+  action,
 }: {
   title: string;
   description: string;
@@ -36,6 +57,7 @@ function PageHeader({
   backLabel?: string;
   breadcrumbHref?: string;
   breadcrumbLabel?: string;
+  action?: React.ReactNode;
 }) {
   return (
     <header className="flex flex-col gap-2.5">
@@ -49,9 +71,12 @@ function PageHeader({
             {description}
           </p>
         </div>
-        <Link href={backHref} className="text-xs font-semibold text-primary hover:underline">
-          ← {backLabel}
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          {action}
+          <Link href={backHref} className="text-xs font-semibold text-primary hover:underline">
+            ← {backLabel}
+          </Link>
+        </div>
       </div>
     </header>
   );
@@ -247,23 +272,86 @@ export async function WorkspaceHomePage() {
 }
 
 export async function MyModulesPage() {
+  const user = await getSessionUser();
+  if (!user) return null;
+  const [manageableModules, groups] = await Promise.all([
+    listManageableModules(user),
+    listGroupsForUser(user, "coordinator"),
+  ]);
+  const modules = manageableModules.filter((module) => isModuleOwner(module, user.id_usuario));
+  const moduleGroups = groups.map(({ id_grupo, nombre }) => ({ id_grupo, nombre }));
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
         title="Mis módulos"
-        description="El inventario personal debe proceder de registros asociados a tu cuenta; no se confunde con el catálogo público."
+        description="Administra los módulos asociados a tu cuenta y sus sensores."
+        action={<RefreshDataButton />}
       />
-      <InfoNotice>
-        La versión actual de la base de datos no expone una consulta de módulos propios ni permite
-        registrar un módulo desde este espacio.
-      </InfoNotice>
-      <EmptyCapability
-        title="No hay inventario personal disponible"
-        detail="No se muestran módulos públicos como si fueran tuyos. Cuando exista una operación de propiedad, aquí aparecerán únicamente los módulos vinculados a tu cuenta."
-        href={`${base}/modulos/nuevo`}
-        linkLabel="Agregar módulo propio"
-      />
+      <Panel title="Crear módulo">
+        <CreateModuleForm groups={moduleGroups} />
+      </Panel>
+      <Panel title={`Inventario · ${modules.length} módulos`}>
+        {modules.length ? (
+          <div className="divide-y divide-border">
+            {modules.map((module) => (
+              <article key={module.id_modulo} className="py-4 first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-text">
+                      {module.station_name || module.nombre}
+                    </h2>
+                    <p className="mt-1 text-caption text-text-muted">
+                      {module.descripcion || "Sin descripción"} · {module.visibilidad}
+                    </p>
+                    {module.device_uid && (
+                      <p className="mt-1 font-mono text-caption text-text-muted">
+                        MAC {module.device_uid}
+                        {module.location_detail ? ` · ${module.location_detail}` : ""}
+                      </p>
+                    )}
+                    {module.id_estacion && (
+                      <div className="mt-2">
+                        <StationKeyRotationButton stationId={module.id_estacion} />
+                      </div>
+                    )}
+                  </div>
+                  <ActionLink href={`${base}/modulos/privados/${module.id_modulo}`}>Abrir módulo</ActionLink>
+                </div>
+                <div className="mt-3 grid gap-3 rounded-md bg-surface-subtle p-3">
+                  <p className="text-caption font-semibold text-text">
+                    Sensores · {module.sensores.length}
+                  </p>
+                  {module.sensores.map((sensor) => (
+                    <p key={sensor.id_sensor} className="text-caption text-text-muted">
+                      {sensor.alias || sensor.tipo} · {sensor.tipo}
+                    </p>
+                  ))}
+                  <ManageModuleControls
+                    module={module}
+                    groups={
+                      module.id_grupo !== null &&
+                      !moduleGroups.some((group) => group.id_grupo === module.id_grupo)
+                        ? [
+                            ...moduleGroups,
+                            {
+                              id_grupo: module.id_grupo,
+                              nombre: module.group_name || `Grupo ${module.id_grupo}`,
+                            },
+                          ]
+                        : moduleGroups
+                    }
+                    canChangeGroup
+                  />
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-text-muted">Todavía no tienes módulos registrados.</p>
+        )}
+      </Panel>
       <div className="flex flex-wrap gap-2.5">
+        <ActionLink href={`${base}/modulos/nuevo`}>Registrar estación ESP32</ActionLink>
         <ActionLink href={`${base}/modulos/accesos`}>Revisar accesos de mis módulos</ActionLink>
         <ActionLink href={`${base}/explorar-modulos`}>Explorar módulos públicos</ActionLink>
       </div>
@@ -275,59 +363,140 @@ export async function AddOwnModulePage() {
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
-        title="Agregar módulo propio"
-        description="El registro debe asociar el dispositivo a tu cuenta sin cambiar su firmware ni conceder permisos remotos."
+        title="Registrar estación ESP32"
+        description="Registra desde BioRed el identificador de tu dispositivo, la ubicación y sus sensores."
         backHref={`${base}/modulos`}
         backLabel="Mis módulos"
       />
-      <Panel title="Registro de propiedad">
-        <InfoNotice tone="warning">
-          No está disponible el endpoint que registre un módulo propio. No se guardará un formulario
-          local ni se presentará como creado.
-        </InfoNotice>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <ActionLink href={`${base}/explorar-modulos`}>Consultar catálogo público</ActionLink>
-          <button
-            type="button"
-            disabled
-            className="inline-flex min-h-9 cursor-not-allowed items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-white opacity-50"
-            aria-describedby="module-registration-status"
-          >
-            <Plus className="size-3.5" aria-hidden />
-            Guardar módulo · no disponible
-          </button>
-        </div>
-        <p id="module-registration-status" className="mt-2 text-caption text-text-muted">
-          El formulario de registro se habilitará cuando exista persistencia autorizada.
+      <Panel title="Datos de la estación">
+        <StationRegistrationForm />
+        <p className="mt-4 border-t border-border pt-3 text-caption leading-[1.55] text-text-muted">
+          Este formulario registra la estación en BioRed; no configura la red Wi-Fi ni instala firmware en el ESP32.
         </p>
       </Panel>
     </section>
   );
 }
 
-export async function MyVisualizationsPage() {
+function visualizationRange(configuration: unknown) {
+  const range =
+    configuration && typeof configuration === "object" && "rango" in configuration
+      ? configuration.rango
+      : null;
+  if (range === "24h") return { days: 1 as const, label: "24 horas" };
+  if (range === "7d") return { days: 7 as const, label: "7 días" };
+  return { days: 30 as const, label: "30 días" };
+}
+
+function visualizationChartType(value: string): TelemetryChartType {
+  if (value === "barra" || value === "área") return value;
+  return "línea";
+}
+
+export async function MyVisualizationsPage({
+  role = "identificado",
+}: {
+  role?: "identificado" | "coordinador" | "administrador";
+} = {}) {
+  const user = await getSessionUser();
+  if (!user) return null;
+  const [visualizations, modules] = await Promise.all([
+    listPersonalVisualizationSources(user.id_usuario),
+    listPersonalModules(user.id_usuario),
+  ]);
+  const visualizationsWithData = await Promise.all(
+    visualizations.map(async (visualization) => {
+      const range = visualizationRange(visualization.configuracion);
+      try {
+        await getAuthorizedModuleForUser(visualization.id_modulo, user);
+      } catch (error) {
+        if (error instanceof AuthError && error.status === 404) {
+          return { visualization, range, points: null };
+        }
+        throw error;
+      }
+      const sensorType = SENSOR_MODELS.find((model) => model === visualization.sensor_type);
+      const points = sensorType
+        ? await listTelemetryPoints({
+            moduleId: visualization.id_modulo,
+            sensorType,
+            days: range.days,
+            readingLimit: null,
+          })
+        : [];
+      return {
+        visualization,
+        range,
+        points: points.filter((point) => point.sensorId === visualization.id_sensor),
+      };
+    }),
+  );
+  const areaBase =
+    role === "identificado" ? base : role === "coordinador" ? "/coordinador" : "/admin";
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
         title="Mis visualizaciones"
-        description="Los paneles personales deben conservar su configuración y consultar solo fuentes que tienes autorizadas."
+        description="Consulta gráficos configurados con las lecturas recientes de tus sensores autorizados."
+        action={<RefreshDataButton />}
+        breadcrumbHref={areaBase}
+        breadcrumbLabel={role === "identificado" ? "Mi espacio" : role === "coordinador" ? "Coordinación" : "Administración"}
+        backHref={`${areaBase}/modulos`}
+        backLabel="Mis módulos"
       />
-      <InfoNotice>
-        La base de datos actual no ofrece lectura ni escritura de visualizaciones personales. No se
-        muestran paneles como si estuvieran guardados en tu cuenta.
-      </InfoNotice>
-      <EmptyCapability
-        title="Aún no hay paneles personales disponibles"
-        detail="La edición y el guardado se mantienen deshabilitados hasta contar con un servicio que persista la configuración por usuario."
-        href={`${base}/visualizaciones/nueva`}
-        linkLabel="Abrir editor de visualizaciones"
-      />
-      <ActionLink href={`${base}/lecturas`}>Consultar lecturas públicas</ActionLink>
+      {modules.length === 0 ? (
+        <InfoNotice tone="warning">
+          Primero agrega un módulo y al menos un sensor antes de crear una visualización.
+        </InfoNotice>
+      ) : (
+        <Panel title="Crear visualización">
+          <VisualizationCreateForm modules={modules} />
+        </Panel>
+      )}
+      <Panel title={`Mis paneles · ${visualizations.length}`}>
+        {visualizations.length ? (
+          <div className="flex flex-col gap-4">
+            {visualizationsWithData.map(({ visualization, range, points }) => (
+              <article
+                key={visualization.id_visualizacion}
+                className="flex flex-col gap-3 border-b border-border pb-4 last:border-0 last:pb-0"
+              >
+                <header>
+                  <h2 className="text-sm font-semibold text-text">
+                    {visualization.tipo} · {visualization.sensor_type}
+                  </h2>
+                  <p className="mt-1 text-caption text-text-muted">
+                    Módulo {visualization.id_modulo} · Sensor {visualization.id_sensor} · Últimos {range.label}
+                  </p>
+                </header>
+                {points === null ? (
+                  <InfoNotice tone="warning">
+                    El acceso a este módulo ya no está disponible; no se muestran sus lecturas.
+                  </InfoNotice>
+                ) : (
+                  <TelemetryDashboard
+                    points={points}
+                    historyPoints={points}
+                    chartType={visualizationChartType(visualization.tipo)}
+                    emptyMessage={`No hay lecturas de este sensor en los últimos ${range.label}.`}
+                  />
+                )}
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-text-muted">Aún no tienes visualizaciones guardadas.</p>
+        )}
+      </Panel>
+      <ActionLink href={`${areaBase}/lecturas`}>Consultar lecturas</ActionLink>
     </section>
   );
 }
 
 export async function VisualizationEditorPage() {
+  const user = await getSessionUser();
+  if (!user) return null;
+  const modules = await listPersonalModules(user.id_usuario);
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
@@ -336,36 +505,47 @@ export async function VisualizationEditorPage() {
         backHref={`${base}/visualizaciones`}
         backLabel="Mis visualizaciones"
       />
-      <InfoNotice tone="warning">
-        No hay una API para cargar o guardar la configuración de un panel por usuario. El editor no
-        guardará cambios ni presentará una visualización como persistida.
-      </InfoNotice>
-      <EmptyCapability
-        title="Editor no disponible"
-        detail="Puedes consultar las lecturas públicas, pero la selección de gráficas, rangos y agrupaciones no se conservaría."
-        href={`${base}/lecturas`}
-        linkLabel="Ver lecturas públicas"
-      />
+      {modules.some((module) => module.sensores.length > 0) ? (
+        <Panel title="Nueva visualización">
+          <VisualizationCreateForm modules={modules} />
+        </Panel>
+      ) : (
+        <InfoNotice tone="warning">
+          Agrega primero un módulo y un sensor para poder crear una visualización.
+        </InfoNotice>
+      )}
     </section>
   );
 }
 
-export async function MyRequestsPage() {
+export async function MyRequestsPage({
+  role = "identificado",
+}: {
+  role?: "identificado" | "coordinador";
+} = {}) {
   const user = await getSessionUser();
   if (!user) return null;
   const requests = await listPersonalRequests(user.id_usuario);
   const pendingCount = requests.filter((request) => request.estado === "pendiente").length;
+  const areaBase = role === "coordinador" ? "/coordinador" : base;
+  const creationHref =
+    role === "coordinador" ? `${areaBase}/grupos/nuevo` : `${base}/solicitudes/habilitacion`;
   const requestLabels: Record<PersonalRequestView["tipo"], string> = {
     acceso_modulo: "Acceso a módulo",
     ingreso_grupo: "Ingreso a grupo",
     cambio_rol_grupo: "Cambio de rol en grupo",
+    cambio_rol_global: "Cambio de rol global a coordinador",
   } as const;
 
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
         title="Mis solicitudes"
-        description="Consulta el estado, el recurso y la respuesta de tus solicitudes."
+        description="Consulta en un solo lugar el estado, el recurso y la respuesta de todas tus solicitudes."
+        backHref={areaBase}
+        backLabel={role === "coordinador" ? "Coordinación" : "Mi resumen"}
+        breadcrumbHref={areaBase}
+        breadcrumbLabel={role === "coordinador" ? "Coordinación" : "Mi espacio"}
       />
       <Panel title={`Solicitudes · ${requests.length} · ${pendingCount} pendientes`}>
         {requests.length ? (
@@ -393,7 +573,9 @@ export async function MyRequestsPage() {
                     </p>
                   )}
                   {request.justificacion_solicitante && (
-                    <p className="mt-1 text-caption text-text-muted">{request.justificacion_solicitante}</p>
+                    <p className="mt-1 text-caption text-text-muted">
+                      Motivo: {request.justificacion_solicitante}
+                    </p>
                   )}
                   {request.respuesta_resolucion && (
                     <p className="mt-1 text-caption text-text-muted">
@@ -404,7 +586,7 @@ export async function MyRequestsPage() {
                     request.estado === "aprobada" &&
                     request.id_modulo !== null && (
                       <Link
-                        href={`${base}/modulos/privados/${request.id_modulo}`}
+                        href={`${areaBase}/modulos/privados/${request.id_modulo}`}
                         className="mt-2 inline-flex text-caption font-semibold text-primary hover:underline"
                       >
                         Abrir módulo aprobado →
@@ -426,13 +608,15 @@ export async function MyRequestsPage() {
         )}
       </Panel>
       <InfoNotice>
-        Solo se muestran solicitudes asociadas a tu cuenta. La habilitación para crear grupos no es
-        un tipo de solicitud disponible en el servicio actual.
+        Aquí aparecen las solicitudes de ingreso, acceso a módulos y cambios de rol global o por
+        grupo, junto con las respuestas de administración.
       </InfoNotice>
       <div className="flex flex-wrap gap-2.5">
-        <ActionLink href={`${base}/explorar-grupos`}>Explorar grupos</ActionLink>
-        <ActionLink href={`${base}/explorar-modulos`}>Explorar módulos públicos</ActionLink>
-        <ActionLink href={`${base}/solicitudes/habilitacion`}>Habilitación de grupos</ActionLink>
+        <ActionLink href={creationHref}>
+          Ver habilitación para crear grupos
+        </ActionLink>
+        <ActionLink href={`${areaBase}/explorar-grupos`}>Explorar grupos</ActionLink>
+        <ActionLink href={`${areaBase}/explorar-modulos`}>Explorar módulos públicos</ActionLink>
       </div>
     </section>
   );
@@ -506,12 +690,14 @@ export async function AuthorizedModulePage({
     if (error instanceof AuthError && error.status === 404) notFound();
     throw error;
   }
+  const points = await listTelemetryPoints({ moduleId, readingLimit: null });
   const areaBase = role === "identificado" ? base : role === "coordinador" ? "/coordinador" : "/admin";
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
         title={detail.label}
         description={`Módulo ${detail.module.visibilidad}${detail.group ? ` · Grupo ${detail.group}` : ""}`}
+        action={<RefreshDataButton />}
         breadcrumbHref={areaBase}
         breadcrumbLabel={
           role === "identificado" ? "Mi espacio" : role === "coordinador" ? "Coordinación" : "Administración"
@@ -520,48 +706,79 @@ export async function AuthorizedModulePage({
         backLabel={role === "identificado" ? "Mis accesos" : "Volver a grupos"}
       />
       {detail.access && (
-        <InfoNotice>Acceso autorizado: {detail.access}. La base de datos actual no almacena lecturas de sensores.</InfoNotice>
+        <InfoNotice>
+          Acceso autorizado: {detail.access}. Puedes consultar las lecturas registradas en este módulo.
+        </InfoNotice>
       )}
-      {detail.sensors.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {detail.sensors.map(({ id_sensor, tipo }) => (
-            <Panel key={id_sensor} title={tipo}>
-              <p className="text-xs text-text-muted">Sin lecturas registradas.</p>
-            </Panel>
-          ))}
-        </div>
-      ) : (
+      {detail.sensors.length === 0 && (
         <EmptyCapability
           title="Sin sensores disponibles"
           detail="El módulo está autorizado, pero todavía no tiene sensores asociados en la base de datos."
         />
       )}
-      <InfoNotice tone="warning">
-        La base de datos actual no almacena telemetría histórica o en tiempo real.
-      </InfoNotice>
+      <TelemetryDashboard points={points} historyPoints={points} />
+      <InfoNotice>Se muestran hasta 100 lecturas de los últimos 30 días.</InfoNotice>
     </section>
   );
 }
 
 export async function CreateGroupPage() {
+  return <GroupCreationFlow />;
+}
+
+async function GroupCreationFlow({
+  role = "identificado",
+}: {
+  role?: "identificado" | "coordinador";
+}) {
+  const user = await getSessionUser();
+  if (!user) return null;
+  const { isCoordinator, latestRequest } = await getUserGroupCreationStatus(user.id_usuario);
+  const areaBase = role === "coordinador" ? "/coordinador" : base;
+  const requestsHref = `${areaBase}/solicitudes`;
+
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
-        title="Crear grupo de trabajo"
-        description="La creación de grupos requiere una habilitación administrativa previa."
-        backHref={`${base}/grupos`}
-        backLabel="Mis grupos"
+        title={isCoordinator ? "Crear grupo de trabajo" : "Solicitud de rol coordinador"}
+        description="Puedes solicitar el rol global de coordinador sin pertenecer a ningún grupo. Si se aprueba, podrás crear grupos y coordinar los que crees."
+        backHref={`${areaBase}/grupos`}
+        backLabel={role === "coordinador" ? "Grupos coordinados" : "Mis grupos"}
       />
-      <InfoNotice tone="warning">
-        No hay una operación disponible para enviar o consultar la solicitud de habilitación desde
-        el espacio personal. Crear un grupo aquí no asignaría coordinación ni permisos.
-      </InfoNotice>
-      <EmptyCapability
-        title="Solicitud de habilitación no disponible"
-        detail="El servicio actual no persiste este trámite para usuarios identificados. No se habilita el alta del grupo hasta que exista una aprobación verificable."
-        href={`${base}/grupos`}
-        linkLabel="Volver a mis grupos"
-      />
+      {isCoordinator ? (
+        <CreateGroupForm destination="/coordinador/grupos" />
+      ) : (
+        <>
+          {latestRequest?.estado === "aprobada" && (
+            <InfoNotice tone="warning">
+              Tu solicitud anterior fue aprobada, pero tu rol global de coordinador ya no está
+              activo. Puedes volver a solicitarlo.
+            </InfoNotice>
+          )}
+          {latestRequest?.estado === "pendiente" ? (
+            <Panel title="Solicitud en revisión">
+              <p className="text-xs leading-[1.55] text-text-muted">
+                Tu solicitud fue enviada el {latestRequest.fecha_creacion} y está pendiente de
+                revisión administrativa.
+              </p>
+            </Panel>
+          ) : (
+            <>
+              {latestRequest?.estado === "rechazada" && (
+                <Panel title="Solicitud anterior rechazada">
+                  <p className="text-xs leading-[1.55] text-text-muted">
+                    {latestRequest.respuesta_resolucion || "No se indicó una respuesta."} Puedes enviar una nueva solicitud.
+                  </p>
+                </Panel>
+              )}
+              <CoordinatorRoleRequestForm />
+            </>
+          )}
+        </>
+      )}
+      <div>
+        <ActionLink href={requestsHref}>Ver todas mis solicitudes</ActionLink>
+      </div>
     </section>
   );
 }
@@ -569,57 +786,85 @@ export async function CreateGroupPage() {
 export async function MyGroupsPage() {
   const user = await getSessionUser();
   if (!user) return null;
-  const groups = await listGroupsForUser(user, "member");
+  const [groups, requests] = await Promise.all([
+    listGroupsForUser(user, "member"),
+    listPersonalRequests(user.id_usuario),
+  ]);
   const roleEligibleGroups = groups.filter(
     (group) => group.my_status === "activo" && group.my_role === "miembro",
   );
+  const pendingRoleRequests = new Set(
+    requests
+      .filter(
+        (request) =>
+          request.tipo === "cambio_rol_grupo" &&
+          request.estado === "pendiente" &&
+          request.id_grupo !== null,
+      )
+      .map((request) => request.id_grupo),
+  );
   return (
     <section className="flex w-full flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <ActionLink href={`${base}/grupos/nuevo`}>Solicitar habilitación para crear grupos</ActionLink>
-      </div>
-      <InfoNotice>
-        La base de datos no define un tipo para solicitar la creación de un grupo. Sí puedes pedir
-        el rol de coordinador en un grupo del que ya seas miembro activo.
-      </InfoNotice>
-      <GroupDirectoryPage role="identificado" scope="member" />
+      <Panel title="Crear grupos">
+        <p className="mb-4 text-xs leading-[1.55] text-text-muted">
+          Solicita el rol global de coordinador. No necesitas pertenecer a un grupo; al aprobarse,
+          podrás crear grupos y coordinar los que crees.
+        </p>
+        <ActionLink href={`${base}/solicitudes/habilitacion`}>
+          Consultar o solicitar rol de coordinador
+        </ActionLink>
+      </Panel>
       {roleEligibleGroups.length > 0 && (
-        <Panel title="Solicitar coordinación">
+        <Panel title="Solicitar coordinación en un grupo existente">
+          <p className="mb-4 text-xs leading-[1.55] text-text-muted">
+            Este cambio solo afecta tu rol en un grupo existente y requiere una membresía activa.
+            Para crear grupos propios, solicita el rol global de coordinador.
+          </p>
           <div className="flex flex-col gap-4">
             {roleEligibleGroups.map((group) => (
-              <GroupRoleRequestForm key={group.id_grupo} groupId={group.id_grupo} />
+              <div key={group.id_grupo}>
+                {pendingRoleRequests.has(group.id_grupo) ? (
+                  <p className="rounded-md bg-primary-soft px-4 py-3 text-xs text-text">
+                    Tu solicitud para coordinar <strong>{group.nombre}</strong> está pendiente de
+                    revisión. Puedes consultar su estado en{" "}
+                    <Link href={`${base}/solicitudes`} className="font-semibold text-primary hover:underline">
+                      Mis solicitudes
+                    </Link>.
+                  </p>
+                ) : (
+                  <GroupRoleRequestForm
+                    groupId={group.id_grupo}
+                    groupName={group.nombre}
+                  />
+                )}
+              </div>
             ))}
           </div>
         </Panel>
       )}
+      {roleEligibleGroups.length === 0 && (
+        <InfoNotice>
+          Aún no tienes grupos donde solicitar un cambio de coordinación local. Puedes solicitar
+          habilitación para crear grupos sin pertenecer a uno.
+        </InfoNotice>
+      )}
+      <GroupDirectoryPage role="identificado" scope="member" />
     </section>
   );
 }
 
-export async function GroupActivationPage() {
-  return (
-    <section className="flex w-full flex-col gap-5">
-      <PageHeader
-        title="Habilitación para crear grupos"
-        description="La habilitación es una solicitud personal y no crea un grupo ni asigna coordinación automáticamente."
-        backHref={`${base}/solicitudes`}
-        backLabel="Mis solicitudes"
-      />
-      <InfoNotice>
-        No hay una API de solicitudes de habilitación de grupos en la capa actual. Por privacidad,
-        esta pantalla no inventa un estado pendiente, aprobado o rechazado.
-      </InfoNotice>
-      <EmptyCapability
-        title="No se puede consultar ni enviar la solicitud"
-        detail="Cuando esta capacidad esté conectada, aquí se mostrará el estado real y el alcance de la habilitación."
-        href={`${base}/grupos`}
-        linkLabel="Ver mis grupos"
-      />
-    </section>
-  );
+export async function GroupActivationPage({
+  role = "identificado",
+}: {
+  role?: "identificado" | "coordinador";
+} = {}) {
+  return <GroupCreationFlow role={role} />;
 }
 
 export async function PrivateGroupJoinPage({ groupId }: { groupId: number }) {
+  const user = await getSessionUser();
+  if (!user) return null;
+  const membershipStatus = await getGroupJoinStatus(groupId, user.id_usuario);
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
@@ -632,23 +877,51 @@ export async function PrivateGroupJoinPage({ groupId }: { groupId: number }) {
         El servidor valida el grupo y registra la solicitud sin revelar información privada antes
         de que se conceda el acceso.
       </InfoNotice>
-      <GroupMembershipRequestForm groupId={groupId} />
+      <GroupMembershipRequestForm groupId={groupId} membershipStatus={membershipStatus} />
       <ActionLink href={`${base}/solicitudes`}>Consultar mis solicitudes</ActionLink>
     </section>
   );
 }
 
-export async function ProfilePage() {
+export async function ProfilePage({
+  role,
+}: {
+  role: "identificado" | "coordinador" | "administrador";
+}) {
   const user = await getSessionUser();
   if (!user) return null;
-  const groups = await listGroupsForUser(user, "member");
-  const role = user.rol_global === "administrador" ? "Administrador" : "Usuario identificado";
+  const [groups, labels] = await Promise.all([
+    listGroupsForUser(user, "member"),
+    listActiveUserLabels(user.id_usuario),
+  ]);
+  const roleLabel =
+    role === "administrador"
+      ? "Administrador"
+      : role === "coordinador"
+        ? "Coordinador"
+        : "Usuario identificado";
+  const roleBase =
+    role === "administrador"
+      ? "/admin"
+      : role === "coordinador"
+        ? "/coordinador"
+        : base;
+  const roleHomeLabel =
+    role === "administrador"
+      ? "Administración"
+      : role === "coordinador"
+        ? "Coordinación"
+        : "Mi espacio";
 
   return (
     <section className="flex w-full flex-col gap-5">
       <PageHeader
         title="Mi perfil"
         description="Consulta los datos de tu cuenta y tu contexto de pertenencia. Las etiquetas descriptivas no conceden permisos."
+        backHref={roleBase}
+        backLabel="Volver al resumen"
+        breadcrumbHref={roleBase}
+        breadcrumbLabel={roleHomeLabel}
       />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(18rem,0.7fr)]">
         <div className="flex flex-col gap-4">
@@ -659,7 +932,7 @@ export async function ProfilePage() {
               </span>
               <div>
                 <p className="text-sm font-semibold text-text">{user.nombre}</p>
-                <p className="mt-1 text-caption text-text-muted">{role} · Cuenta personal</p>
+                <p className="mt-1 text-caption text-text-muted">{roleLabel} · Cuenta personal</p>
               </div>
             </div>
             <dl className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -674,6 +947,25 @@ export async function ProfilePage() {
             </dl>
             <p className="mt-3 text-caption text-text-muted">
               La edición de perfil no está conectada a un servicio de actualización.
+            </p>
+          </Panel>
+          <Panel title="Mis etiquetas">
+            {labels.length ? (
+              <div className="flex flex-wrap gap-2">
+                {labels.map((label) => (
+                  <span
+                    key={label.id_etiqueta}
+                    className="rounded-full bg-primary-soft px-2.5 py-1 text-caption font-medium text-primary"
+                  >
+                    {label.nombre}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-text-muted">Aún no tienes etiquetas de perfil asignadas.</p>
+            )}
+            <p className="mt-3 text-caption text-text-muted">
+              Las etiquetas son descriptivas y no modifican tus permisos.
             </p>
           </Panel>
           <Panel title="Grupos y roles por contexto">
@@ -726,17 +1018,19 @@ export async function ProfilePage() {
               </button>
             </form>
           </Panel>
-          <Panel title="Habilitación para crear grupos">
-            <p className="text-xs leading-[1.55] text-text-muted">
-              El estado del trámite no está disponible en la base de datos actual.
-            </p>
-            <Link
-              href={`${base}/solicitudes/habilitacion`}
-              className="mt-3 inline-block text-xs font-semibold text-primary hover:underline"
-            >
-              Consultar disponibilidad →
-            </Link>
-          </Panel>
+          {role === "identificado" && (
+            <Panel title="Habilitación para crear grupos">
+              <p className="text-xs leading-[1.55] text-text-muted">
+                El estado del trámite no está disponible en la base de datos actual.
+              </p>
+              <Link
+                href={`${roleBase}/solicitudes/habilitacion`}
+                className="mt-3 inline-block text-xs font-semibold text-primary hover:underline"
+              >
+                Consultar disponibilidad →
+              </Link>
+            </Panel>
+          )}
         </div>
       </div>
       <InfoNotice>

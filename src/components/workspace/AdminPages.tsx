@@ -10,12 +10,20 @@ import {
   Info,
   Radio,
   ShieldCheck,
+  Tag,
   Users,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { RefreshDataButton } from "@/components/modules/RefreshDataButton";
+import {
+  CreateModuleForm,
+  ManageModuleControls,
+  type ModuleGroupOption,
+  type ModuleManagementData,
+} from "@/components/modules/ModuleActions";
 
 type AccountStatus = "activa" | "inactiva" | "suspendida" | "pendiente";
-type GlobalRole = "usuario" | "administrador";
+type GlobalRole = "usuario" | "administrador" | "coordinador";
 type MembershipStatus = "activo" | "inactivo" | "pendiente";
 type GroupRole = "miembro" | "coordinador";
 
@@ -68,18 +76,39 @@ export type AdminRequest = {
   destino: string;
 };
 
-export type AdminModule = {
-  id_modulo: number;
-  grupo: string;
-  visibilidad: string;
-  sensores: string[];
+export type AdminCoordinator = {
+  id_usuario: number;
+  nombre: string;
+  correo: string;
+  fecha_registro: string;
+  coordinator_group_count: number;
+};
+
+export type AdminModule = ModuleManagementData & {
+  group_name: string | null;
+  owner_name: string;
 };
 
 export type AdminSensor = {
   id_sensor: number;
   id_modulo: number;
   tipo: string;
+  alias: string | null;
 };
+
+export type AdminLabel = {
+  id_etiqueta: number;
+  nombre: string;
+  estado: "activa" | "inactiva";
+  user_count: number;
+  users: Array<{ id_usuario: number; nombre: string; correo: string }>;
+};
+
+function globalRoleLabel(role: GlobalRole) {
+  if (role === "administrador") return "Administrador";
+  if (role === "coordinador") return "Coordinador global";
+  return "Usuario identificado";
+}
 
 function messageFrom(body: unknown, fallback: string) {
   if (body && typeof body === "object" && "error" in body && typeof body.error === "string") {
@@ -269,7 +298,7 @@ export function AdminOverviewPage({
                       <p className="mt-0.5 text-micro text-text-muted">{user.correo}</p>
                     </td>
                     <td className="px-3 py-3"><StatusPill>{user.estado_cuenta}</StatusPill></td>
-                    <td className="px-3 py-3 text-text">{user.rol_global === "administrador" ? "Administrador" : "Usuario identificado"}</td>
+                    <td className="px-3 py-3 text-text">{globalRoleLabel(user.rol_global)}</td>
                     <td className="px-3 py-3 text-text-muted">{user.fecha_registro}</td>
                   </tr>
                 ))}
@@ -347,11 +376,15 @@ function AccountControls({ user }: { user: AdminUser }) {
     event.preventDefault();
     setBusy(true);
     setNotice("");
+    const change = {
+      ...(role !== user.rol_global && { rol_global: role }),
+      ...(status !== user.estado_cuenta && { estado_cuenta: status }),
+    };
     try {
       const response = await fetch(`/api/admin/users/${user.id_usuario}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rol_global: role, estado_cuenta: status }),
+        body: JSON.stringify(change),
       });
       const body: unknown = await response.json();
       if (!response.ok) throw new Error(messageFrom(body, "No se pudo actualizar la cuenta."));
@@ -376,6 +409,9 @@ function AccountControls({ user }: { user: AdminUser }) {
         <select value={role} onChange={(event) => setRole(event.target.value as GlobalRole)} className="h-9 rounded-md border border-border bg-surface px-2 text-xs text-text">
           <option value="usuario">Usuario</option>
           <option value="administrador">Administrador</option>
+          {user.rol_global === "coordinador" && (
+            <option value="coordinador" disabled>Coordinador · se concede por solicitud</option>
+          )}
         </select>
       </label>
       <label className="flex flex-col gap-1 text-micro text-text-muted">
@@ -444,6 +480,126 @@ function MembershipControls({ membership }: { membership: AdminMembership }) {
       </button>
       {notice && <p role="status" className="w-full text-micro text-text-muted">{notice}</p>}
     </form>
+  );
+}
+
+function UserLabelAssignments({
+  user,
+  labels,
+}: {
+  user: AdminUser;
+  labels: AdminLabel[];
+}) {
+  const router = useRouter();
+  const [selectedLabel, setSelectedLabel] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const assignedLabels = labels.filter((label) =>
+    label.users.some((assignedUser) => assignedUser.id_usuario === user.id_usuario),
+  );
+  const availableLabels = labels.filter(
+    (label) =>
+      label.estado === "activa" &&
+      !assignedLabels.some((assignedLabel) => assignedLabel.id_etiqueta === label.id_etiqueta),
+  );
+
+  async function assign(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedLabel) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/users/${user.id_usuario}/labels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id_etiqueta: Number(selectedLabel) }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) throw new Error(messageFrom(body, "No se pudo asignar la etiqueta."));
+      setSelectedLabel("");
+      setNotice("Etiqueta asignada.");
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo asignar la etiqueta.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(labelId: number) {
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(
+        `/api/admin/users/${user.id_usuario}/labels/${labelId}`,
+        { method: "DELETE" },
+      );
+      const body: unknown = await response.json();
+      if (!response.ok) throw new Error(messageFrom(body, "No se pudo retirar la etiqueta."));
+      setNotice("Etiqueta retirada.");
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo retirar la etiqueta.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="rounded-md bg-surface-subtle p-3">
+      <h3 className="text-caption font-semibold text-text">Etiquetas de perfil</h3>
+      {assignedLabels.length ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {assignedLabels.map((label) => (
+            <span
+              key={label.id_etiqueta}
+              className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-micro font-medium ${
+                label.estado === "activa"
+                  ? "bg-primary-soft text-primary"
+                  : "bg-surface text-text-muted"
+              }`}
+            >
+              {label.nombre}{label.estado === "inactiva" ? " · inactiva" : ""}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => remove(label.id_etiqueta)}
+                aria-label={`Retirar etiqueta ${label.nombre} de ${user.nombre}`}
+                className="font-semibold hover:text-text disabled:opacity-50"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-2 text-micro text-text-muted">No tiene etiquetas asignadas.</p>
+      )}
+      {availableLabels.length > 0 && (
+        <form onSubmit={assign} className="mt-3 flex flex-wrap gap-2">
+          <label className="sr-only" htmlFor={`label-${user.id_usuario}`}>Seleccionar etiqueta</label>
+          <select
+            id={`label-${user.id_usuario}`}
+            value={selectedLabel}
+            onChange={(event) => setSelectedLabel(event.target.value)}
+            className="h-8 min-w-48 rounded-md border border-border bg-surface px-2 text-caption text-text"
+          >
+            <option value="">Asignar etiqueta…</option>
+            {availableLabels.map((label) => (
+              <option key={label.id_etiqueta} value={label.id_etiqueta}>{label.nombre}</option>
+            ))}
+          </select>
+          <button
+            type="submit"
+            disabled={busy || !selectedLabel}
+            className="h-8 rounded-md border border-border px-3 text-caption font-semibold text-primary disabled:opacity-50"
+          >
+            Asignar
+          </button>
+        </form>
+      )}
+      {notice && <p role="status" className="mt-2 text-micro text-text-muted">{notice}</p>}
+    </section>
   );
 }
 
@@ -526,10 +682,12 @@ export function AdminUsersPage({
   users,
   memberships,
   groups,
+  labels,
 }: {
   users: AdminUser[];
   memberships: AdminMembership[];
   groups: AdminGroup[];
+  labels: AdminLabel[];
 }) {
   const [filter, setFilter] = useState("");
   const filteredUsers = useMemo(() => {
@@ -558,8 +716,9 @@ export function AdminUsersPage({
         </label>
         <div className="divide-y divide-border">
           {filteredUsers.map((user) => (
-            <div key={user.id_usuario} className="py-3 first:pt-0 last:pb-0">
+            <div key={user.id_usuario} className="grid gap-3 py-3 first:pt-0 last:pb-0">
               <AccountControls user={user} />
+              <UserLabelAssignments user={user} labels={labels} />
             </div>
           ))}
           {!filteredUsers.length && <p className="py-6 text-center text-xs text-text-muted">No se encontraron cuentas.</p>}
@@ -641,50 +800,79 @@ export function AdminAuditPage({
   );
 }
 
-export function AdminModulesPage({ modules }: { modules: AdminModule[] }) {
+export function AdminModulesPage({
+  modules,
+  groups,
+}: {
+  modules: AdminModule[];
+  groups: ModuleGroupOption[];
+}) {
   return (
     <div className="mx-auto w-full max-w-[1440px]">
       <PageHeader
         eyebrow="Administración / Módulos"
         title="Módulos globales"
-        description="Consulta los módulos que los helpers actuales hacen visibles al administrador."
-        action={<StatusPill>Consulta limitada</StatusPill>}
+        description="Administra cualquier módulo, estación o sensor de la plataforma."
+        action={
+          <div className="flex flex-wrap items-center gap-3">
+            <RefreshDataButton />
+            <StatusPill>Gestión global</StatusPill>
+          </div>
+        }
       />
-      <Notice tone="warning">
-        El backend administrativo no expone una operación global de módulos ni un helper que
-        devuelva propietarios, inventario completo o estado de transmisión. Esta lista cubre los
-        módulos de grupos y los módulos sin grupo publicados; no se ofrecen cambios de firmware,
-        sensores, propietario ni configuración que la API no respalda.
+      <Notice>
+        Las lecturas históricas se conservan: no se podrán eliminar módulos, estaciones ni sensores
+        que tengan lecturas asociadas.
       </Notice>
-      <Panel title="Módulos visibles" detail={`${modules.length} registros consultables`} className="mt-4">
+      <Panel title="Crear módulo" className="mt-4">
+        <CreateModuleForm groups={groups} />
+      </Panel>
+      <Panel title="Inventario global" detail={`${modules.length} módulos`} className="mt-4">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[900px] border-collapse text-left text-xs">
             <thead className="bg-surface-subtle text-micro font-medium uppercase text-text-muted">
-              <tr><th className="px-3 py-2">Módulo</th><th className="px-3 py-2">Grupo</th><th className="px-3 py-2">Visibilidad</th><th className="px-3 py-2">Sensores registrados</th></tr>
+              <tr>
+                <th className="px-3 py-2">Módulo</th>
+                <th className="px-3 py-2">Grupo / propietario</th>
+                <th className="px-3 py-2">Visibilidad</th>
+                <th className="px-3 py-2">Sensores registrados</th>
+                <th className="px-3 py-2">Acciones</th>
+              </tr>
             </thead>
             <tbody>
               {modules.map((module) => (
                 <tr key={module.id_modulo} className="border-b border-border last:border-0">
-                  <td className="px-3 py-3 font-semibold text-text">Módulo {module.id_modulo}</td>
-                  <td className="px-3 py-3 text-text">{module.grupo}</td>
+                  <td className="px-3 py-3 font-semibold text-text">{module.station_name || module.nombre}</td>
+                  <td className="px-3 py-3 text-text">{module.group_name || "Sin grupo"}<span className="block text-caption text-text-muted">{module.owner_name}</span></td>
                   <td className="px-3 py-3"><StatusPill>{module.visibilidad}</StatusPill></td>
-                  <td className="px-3 py-3 text-text-muted">{module.sensores.length ? module.sensores.join(", ") : "Sin sensores registrados"}</td>
+                  <td className="px-3 py-3 text-text-muted">
+                    {module.sensores.length ? module.sensores.map((sensor) => sensor.alias || sensor.tipo).join(", ") : "Sin sensores registrados"}
+                  </td>
+                  <td className="px-3 py-3">
+                    <ManageModuleControls module={module} groups={groups} canChangeGroup />
+                  </td>
                 </tr>
               ))}
-              {!modules.length && <tr><td colSpan={4} className="px-3 py-8 text-center text-text-muted">No hay módulos visibles mediante los helpers disponibles.</td></tr>}
+              {!modules.length && <tr><td colSpan={5} className="px-3 py-8 text-center text-text-muted">No hay módulos registrados.</td></tr>}
             </tbody>
           </table>
         </div>
       </Panel>
       <div className="mt-4 flex items-start gap-2 rounded-md border border-border bg-surface p-3 text-xs leading-5 text-text-muted">
         <Radio className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-        <p>La base no ofrece telemetría ni un estado de conexión verificable aquí. La propiedad y la configuración física del dispositivo no se modifican desde BioRed.</p>
+        <p>El estado de conexión no se verifica aquí. La propiedad y la configuración física del dispositivo no se modifican desde BioRed; las lecturas disponibles aparecen al abrir el módulo.</p>
       </div>
     </div>
   );
 }
 
-export function AdminRequestsPage({ requests }: { requests: AdminRequest[] }) {
+export function AdminRequestsPage({
+  requests,
+  coordinators,
+}: {
+  requests: AdminRequest[];
+  coordinators: AdminCoordinator[];
+}) {
   const [filter, setFilter] = useState("");
   const pendingCount = requests.filter((request) => request.estado === "pendiente").length;
   const filteredRequests = useMemo(() => {
@@ -699,13 +887,13 @@ export function AdminRequestsPage({ requests }: { requests: AdminRequest[] }) {
       <PageHeader
         eyebrow="Administración / Solicitudes"
         title="Solicitudes globales"
-        description="Revisa solicitudes de ingreso, acceso a módulos y cambios de rol. Las aprobaciones actualizan las relaciones de gobernanza en la base de datos."
+        description="Revisa en una sola lista las solicitudes de acceso, ingreso y cambios de rol global o por grupo."
         action={<StatusPill>{pendingCount} pendientes</StatusPill>}
       />
       <Notice>
         La aprobación de ingreso crea o reactiva una membresía; la de módulo crea un permiso de
-        acceso; y la de cambio de rol actualiza la membresía existente. La habilitación para crear
-        grupos no está modelada como tipo de solicitud en el esquema actual.
+        acceso; la de cambio de rol local actualiza una membresía; y el cambio global a coordinador
+        no requiere una membresía previa y permite crear grupos.
       </Notice>
       <Panel title="Solicitudes" detail={`${filteredRequests.length} registros`} className="mt-4">
         <label className="mb-4 flex max-w-lg flex-col gap-1.5 text-caption text-text-muted">
@@ -735,6 +923,11 @@ export function AdminRequestsPage({ requests }: { requests: AdminRequest[] }) {
                   <td className="px-3 py-3">
                     <div className="flex flex-col items-start gap-2">
                       <StatusPill>{request.estado}</StatusPill>
+                      {request.respuesta_resolucion && (
+                        <p className="max-w-64 text-micro leading-5 text-text-muted">
+                          Respuesta: {request.respuesta_resolucion}
+                        </p>
+                      )}
                       {request.estado === "pendiente" && (
                         <RequestDecision requestId={request.id_solicitud} />
                       )}
@@ -747,6 +940,35 @@ export function AdminRequestsPage({ requests }: { requests: AdminRequest[] }) {
           </table>
         </div>
       </Panel>
+      <Panel
+        title="Coordinadores globales"
+        detail={`${coordinators.length} usuarios`}
+        className="mt-4"
+      >
+        <Notice>
+          El rol global permite crear grupos sin suscripción previa. Al revocarlo, sus roles de
+          coordinador en los grupos existentes también se degradan a miembro.
+        </Notice>
+        <div className="mt-3 divide-y divide-border">
+          {coordinators.map((coordinator) => (
+            <article
+              key={coordinator.id_usuario}
+              className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+            >
+              <div>
+                <h3 className="text-xs font-semibold text-text">{coordinator.nombre}</h3>
+                <p className="mt-1 text-micro text-text-muted">
+                  {coordinator.correo} · {coordinator.coordinator_group_count} roles de coordinador en grupos
+                </p>
+              </div>
+              <RevokeCoordinatorRole userId={coordinator.id_usuario} />
+            </article>
+          ))}
+          {!coordinators.length && (
+            <p className="py-4 text-xs text-text-muted">No hay usuarios con rol global de coordinador.</p>
+          )}
+        </div>
+      </Panel>
     </div>
   );
 }
@@ -755,11 +977,13 @@ function requestTypeLabel(type: string) {
   if (type === "ingreso_grupo") return "Ingreso a grupo";
   if (type === "acceso_modulo") return "Acceso a módulo";
   if (type === "cambio_rol_grupo") return "Cambio de rol";
+  if (type === "cambio_rol_global") return "Cambio de rol global a coordinador";
   return type;
 }
 
 function RequestDecision({ requestId }: { requestId: number }) {
   const router = useRouter();
+  const [responseText, setResponseText] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -770,7 +994,7 @@ function RequestDecision({ requestId }: { requestId: number }) {
       const response = await fetch(`/api/admin/requests/${requestId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, respuesta: responseText }),
       });
       const body: unknown = await response.json();
       if (!response.ok) throw new Error(messageFrom(body, "No se pudo resolver la solicitud."));
@@ -782,7 +1006,16 @@ function RequestDecision({ requestId }: { requestId: number }) {
   }
 
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex w-56 flex-wrap gap-1.5">
+      <textarea
+        aria-label="Respuesta al solicitante"
+        value={responseText}
+        onChange={(event) => setResponseText(event.target.value)}
+        maxLength={500}
+        rows={2}
+        placeholder="Respuesta opcional"
+        className="w-full resize-y rounded-md border border-border bg-surface px-2 py-1.5 text-micro text-text"
+      />
       <button type="button" disabled={busy} onClick={() => decide("aprobada")} className="min-h-8 rounded-md bg-primary px-2.5 text-micro font-semibold text-white disabled:opacity-50">Aprobar</button>
       <button type="button" disabled={busy} onClick={() => decide("rechazada")} className="min-h-8 rounded-md border border-border px-2.5 text-micro font-semibold text-text disabled:opacity-50">Rechazar</button>
       {notice && <p role="status" className="basis-full text-micro text-text-muted">{notice}</p>}
@@ -790,7 +1023,304 @@ function RequestDecision({ requestId }: { requestId: number }) {
   );
 }
 
-export function AdminCatalogsPage({ sensors }: { sensors: AdminSensor[] }) {
+function RevokeCoordinatorRole({ userId }: { userId: number }) {
+  const router = useRouter();
+  const [confirming, setConfirming] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function revoke() {
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/users/${userId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rol_global: "usuario" }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(messageFrom(body, "No se pudo retirar el rol de coordinador."));
+      }
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo retirar el rol de coordinador.");
+      setBusy(false);
+    }
+  }
+
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        className="min-h-8 rounded-md border border-border px-3 text-micro font-semibold text-text hover:bg-surface-subtle"
+      >
+        Retirar rol
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={revoke}
+        className="min-h-8 rounded-md bg-primary px-3 text-micro font-semibold text-white disabled:opacity-50"
+      >
+        Confirmar retiro
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setConfirming(false)}
+        className="min-h-8 rounded-md border border-border px-3 text-micro font-semibold text-text disabled:opacity-50"
+      >
+        Cancelar
+      </button>
+      {notice && <p role="status" className="basis-full text-micro text-text-muted">{notice}</p>}
+    </div>
+  );
+}
+
+function CreateLabelForm() {
+  const router = useRouter();
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setNotice("");
+    const form = event.currentTarget;
+    const name = new FormData(form).get("nombre");
+    try {
+      const response = await fetch("/api/admin/labels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nombre: name }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) throw new Error(messageFrom(body, "No se pudo crear la etiqueta."));
+      form.reset();
+      setNotice("Etiqueta creada.");
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo crear la etiqueta.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={create} className="flex flex-col gap-2 sm:flex-row sm:items-end">
+      <label className="flex flex-1 flex-col gap-1.5 text-caption text-text-muted">
+        Nombre de la etiqueta
+        <input
+          name="nombre"
+          required
+          maxLength={100}
+          className="h-10 rounded-md border border-border bg-surface px-3 text-xs text-text"
+        />
+      </label>
+      <button
+        type="submit"
+        disabled={busy}
+        className="min-h-10 rounded-md bg-primary px-4 text-xs font-semibold text-white disabled:opacity-50"
+      >
+        {busy ? "Creando…" : "Crear etiqueta"}
+      </button>
+      {notice && <p role="status" className="text-caption text-text-muted sm:basis-full">{notice}</p>}
+    </form>
+  );
+}
+
+function LabelStatusControl({ label }: { label: AdminLabel }) {
+  const router = useRouter();
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function toggleStatus() {
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/labels/${label.id_etiqueta}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ estado: label.estado === "activa" ? "inactiva" : "activa" }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) throw new Error(messageFrom(body, "No se pudo actualizar la etiqueta."));
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo actualizar la etiqueta.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={toggleStatus}
+        className="rounded-full bg-surface-subtle px-2.5 py-1 text-micro font-semibold text-primary disabled:opacity-50"
+      >
+        {label.estado} · cambiar
+      </button>
+      {notice && <p role="status" className="text-micro text-text-muted">{notice}</p>}
+    </div>
+  );
+}
+
+function LabelNameControl({ label }: { label: AdminLabel }) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(label.nombre);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/labels/${label.id_etiqueta}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nombre: name }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) throw new Error(messageFrom(body, "No se pudo renombrar la etiqueta."));
+      setEditing(false);
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo renombrar la etiqueta.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setName(label.nombre);
+          setNotice("");
+          setEditing(true);
+        }}
+        className="text-caption font-semibold text-primary hover:underline"
+      >
+        Editar nombre
+      </button>
+    );
+  }
+
+  return (
+    <form onSubmit={save} className="flex flex-wrap items-center gap-2">
+      <input
+        aria-label="Nuevo nombre de la etiqueta"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        required
+        maxLength={100}
+        className="h-8 min-w-40 rounded-md border border-border bg-surface px-2 text-xs text-text"
+      />
+      <button
+        type="submit"
+        disabled={busy}
+        className="min-h-8 rounded-md bg-primary px-3 text-micro font-semibold text-white disabled:opacity-50"
+      >
+        Guardar
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setEditing(false)}
+        className="min-h-8 rounded-md border border-border px-3 text-micro font-semibold text-text disabled:opacity-50"
+      >
+        Cancelar
+      </button>
+      {notice && <p role="status" className="basis-full text-micro text-text-muted">{notice}</p>}
+    </form>
+  );
+}
+
+function DeleteLabelControl({ label }: { label: AdminLabel }) {
+  const router = useRouter();
+  const [confirming, setConfirming] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function remove() {
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/labels/${label.id_etiqueta}`, {
+        method: "DELETE",
+      });
+      const body: unknown = response.status === 204 ? null : await response.json();
+      if (!response.ok) throw new Error(messageFrom(body, "No se pudo eliminar la etiqueta."));
+      router.refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "No se pudo eliminar la etiqueta.");
+      setBusy(false);
+    }
+  }
+
+  if (label.user_count > 0) {
+    return (
+      <span className="text-micro text-text-muted">
+        Retira de {label.user_count === 1 ? "la cuenta asignada" : "las cuentas asignadas"} para eliminar
+      </span>
+    );
+  }
+
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        className="min-h-8 rounded-md border border-border px-3 text-micro font-semibold text-text hover:bg-surface-subtle"
+      >
+        Eliminar
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-micro text-text-muted">¿Eliminar esta etiqueta?</span>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={remove}
+        className="min-h-8 rounded-md bg-primary px-3 text-micro font-semibold text-white disabled:opacity-50"
+      >
+        Confirmar
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setConfirming(false)}
+        className="min-h-8 rounded-md border border-border px-3 text-micro font-semibold text-text disabled:opacity-50"
+      >
+        Cancelar
+      </button>
+      {notice && <p role="status" className="basis-full text-micro text-text-muted">{notice}</p>}
+    </div>
+  );
+}
+
+export function AdminCatalogsPage({
+  sensors,
+  labels,
+}: {
+  sensors: AdminSensor[];
+  labels: AdminLabel[];
+}) {
   const typeCounts = new Map<string, number>();
   for (const sensor of sensors) typeCounts.set(sensor.tipo, (typeCounts.get(sensor.tipo) ?? 0) + 1);
   const sensorTypes = [...typeCounts.entries()].sort(([a], [b]) => a.localeCompare(b, "es"));
@@ -800,16 +1330,47 @@ export function AdminCatalogsPage({ sensors }: { sensors: AdminSensor[] }) {
       <PageHeader
         eyebrow="Administración / Catálogos"
         title="Catálogos y etiquetas"
-        description="Consulta los tipos de sensor que se pueden leer en el catálogo público actual."
-        action={<StatusPill>Solo consulta</StatusPill>}
+        description="Administra las etiquetas descriptivas de perfil y consulta los tipos de sensor disponibles."
+        action={<StatusPill>Etiquetas administrables</StatusPill>}
       />
       <Notice>
-        Las etiquetas de perfil y los detalles descriptivos de los sensores no están expuestos por
-        los helpers de gobernanza. El esquema guarda nombres de etiquetas, pero no una descripción
-        administrable; el catálogo de sensores se deriva de los sensores asociados a módulos
-        públicos. Por eso esta vista no inventa ni guarda cambios de catálogo.
+        Administra las etiquetas de perfil: crea, consulta, renombra, activa, desactiva y elimina.
+        Para proteger el historial de asignaciones, primero debes retirarlas de las cuentas antes de
+        eliminar una etiqueta.
       </Notice>
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_1.2fr]">
+        <Panel title={<span className="inline-flex items-center gap-2"><Tag className="size-4" aria-hidden />Etiquetas de perfil</span>} detail={`${labels.length} etiquetas · se asignan desde Usuarios y permisos`}>
+          <CreateLabelForm />
+          <div className="mt-4 divide-y divide-border">
+            {labels.map((label) => (
+              <article key={label.id_etiqueta} className="flex flex-col gap-2 py-3 first:pt-0 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-text">{label.nombre}</p>
+                  {label.users.length ? (
+                    <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                      {label.users.map((user) => (
+                        <li key={user.id_usuario} className="text-micro text-text-muted">
+                          {user.nombre} · {user.correo}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-micro text-text-muted">Aún no está asignada a ninguna cuenta.</p>
+                  )}
+                  <p className="mt-1 text-micro text-text-muted">
+                    {label.user_count} {label.user_count === 1 ? "persona" : "personas"}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <LabelNameControl label={label} />
+                  <LabelStatusControl label={label} />
+                  <DeleteLabelControl label={label} />
+                </div>
+              </article>
+            ))}
+            {!labels.length && <p className="py-5 text-center text-xs text-text-muted">Todavía no hay etiquetas de perfil.</p>}
+          </div>
+        </Panel>
         <Panel title="Tipos de sensor publicados" detail={`${sensorTypes.length} tipos · ${sensors.length} sensores asociados`}>
           <div className="divide-y divide-border">
             {sensorTypes.map(([type, count]) => (
@@ -846,7 +1407,7 @@ export function AdminCatalogsPage({ sensors }: { sensors: AdminSensor[] }) {
       </div>
       <div className="mt-4 flex items-start gap-2 rounded-md border border-border bg-surface p-3 text-xs leading-5 text-text-muted">
         <ClipboardList className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-        <p>El modelo actual almacena los tipos e identificadores de los sensores, pero no lecturas ni nombres descriptivos de módulos.</p>
+        <p>El modelo almacena sensores y lecturas; los nombres descriptivos de módulos aún no se administran desde este catálogo.</p>
       </div>
     </div>
   );

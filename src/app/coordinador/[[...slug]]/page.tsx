@@ -5,10 +5,14 @@ import {
   CoordinatorManagedGroupDetailPage,
   CoordinatorOverviewPage,
   CoordinatorPersonalModulesPage,
-  CoordinatorPersonalRequestsPage,
   CoordinatorVisualizationsPage,
 } from "@/components/workspace/CoordinatorPages";
-import { AuthorizedModulePage } from "@/components/workspace/PersonalPages";
+import {
+  AuthorizedModulePage,
+  GroupActivationPage,
+  MyRequestsPage,
+  ProfilePage,
+} from "@/components/workspace/PersonalPages";
 import {
   GroupDetailPage,
   GroupDirectoryPage,
@@ -32,6 +36,9 @@ export default async function Page({
   const query = await searchParams;
   const moduleBase = "/coordinador/explorar-modulos";
 
+  if (path === "/coordinador/cuenta") {
+    return <ProfilePage role="coordinador" />;
+  }
   if (path === "/coordinador" || path === "/coordinador/resumen") {
     return <CoordinatorOverviewPage groupId={query.grupo} />;
   }
@@ -40,6 +47,9 @@ export default async function Page({
   }
   if (path === "/coordinador/grupos") {
     return <CoordinatorGroupSelectorPage />;
+  }
+  if (path === "/coordinador/grupos/nuevo") {
+    return <GroupActivationPage role="coordinador" />;
   }
   if (/^\/coordinador\/grupos\/\d+$/.test(path)) {
     return <CoordinatorManagedGroupDetailPage groupId={Number(slug[1])} />;
@@ -78,7 +88,7 @@ export default async function Page({
     return <CoordinatorVisualizationsPage />;
   }
   if (path === "/coordinador/solicitudes") {
-    return <CoordinatorPersonalRequestsPage />;
+    return <MyRequestsPage role="coordinador" />;
   }
   if (path === moduleBase) return <PublicModulesPage action={moduleBase} searchParams={query} />;
   if (path === "/coordinador/lecturas") {

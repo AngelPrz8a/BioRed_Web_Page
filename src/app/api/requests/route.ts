@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { apiErrorResponse, readJsonObject } from "@/lib/server/api-response";
 import {
   AuthError,
+  requestGroupCreation,
   requestGroupRoleChange,
   requestModuleAccess,
 } from "@/lib/server/auth-store";
@@ -71,6 +72,19 @@ export async function POST(request: Request) {
         body.rol_solicitado,
         justification,
       );
+      return NextResponse.json({ application }, { status: 201 });
+    }
+
+    if (body.tipo === "cambio_rol_global") {
+      if (
+        body.rol_solicitado !== "coordinador" ||
+        body.id_grupo !== undefined ||
+        body.id_modulo !== undefined ||
+        body.nivel_acceso_solicitado !== undefined
+      ) {
+        throw new AuthError("Indica el cambio de rol global a coordinador.", 400);
+      }
+      const application = await requestGroupCreation(user.id_usuario, justification);
       return NextResponse.json({ application }, { status: 201 });
     }
 

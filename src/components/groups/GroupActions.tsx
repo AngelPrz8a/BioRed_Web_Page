@@ -102,6 +102,7 @@ export function GroupJoinRequestDecision({
   const router = useRouter();
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [responseText, setResponseText] = useState("");
 
   async function decide(decision: "aprobada" | "rechazada") {
     setBusy(true);
@@ -110,7 +111,7 @@ export function GroupJoinRequestDecision({
       const response = await fetch(`/api/groups/${groupId}/requests/${requestId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, respuesta: responseText }),
       });
       const body: unknown = await response.json();
       if (!response.ok) throw new Error(responseMessage(body, "No se pudo resolver la solicitud."));
@@ -123,6 +124,17 @@ export function GroupJoinRequestDecision({
 
   return (
     <div className="flex flex-col items-start gap-2">
+      <label className="flex w-full max-w-72 flex-col gap-1 text-micro text-text-muted">
+        Respuesta al solicitante (opcional)
+        <textarea
+          value={responseText}
+          onChange={(event) => setResponseText(event.target.value)}
+          maxLength={500}
+          rows={2}
+          disabled={busy}
+          className="w-full resize-y rounded-md border border-border bg-surface px-2.5 py-2 text-caption text-text disabled:opacity-60"
+        />
+      </label>
       <div className="flex flex-wrap gap-2">
         <button
           type="button"

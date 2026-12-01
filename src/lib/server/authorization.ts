@@ -12,9 +12,19 @@ export async function getSessionUser(): Promise<AuthenticatedUser | null> {
   return findCurrentUser(cookieStore.get(getSessionCookieName())?.value);
 }
 
+function hasCoordinatorRole(user: AuthenticatedUser) {
+  return (
+    user.rol_global === "coordinador" ||
+    user.memberships.some(
+      (membership) =>
+        membership.estado === "activo" && membership.rol_grupo === "coordinador",
+    )
+  );
+}
+
 export function roleForUser(user: AuthenticatedUser): Exclude<Role, "particular"> {
   if (user.rol_global === "administrador") return "administrador";
-  if (user.memberships.some((membership) => membership.rol_grupo === "coordinador")) {
+  if (hasCoordinatorRole(user)) {
     return "coordinador";
   }
   return "identificado";
@@ -50,9 +60,7 @@ export async function requireAreaAccess(
 
   const allowed =
     area === "identificado" ||
-    (area === "coordinador" &&
-      user.rol_global === "usuario" &&
-      user.memberships.some((membership) => membership.rol_grupo === "coordinador")) ||
+    (area === "coordinador" && hasCoordinatorRole(user)) ||
     (area === "administrador" && user.rol_global === "administrador");
   if (!allowed) redirect(landingPathForUser(user));
   return user;

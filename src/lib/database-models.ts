@@ -1,10 +1,14 @@
-export type GlobalRole = "administrador" | "usuario";
+export type GlobalRole = "administrador" | "usuario" | "coordinador";
 export type AccountStatus = "activa" | "inactiva" | "suspendida" | "pendiente";
 export type GroupVisibility = "publico" | "privado";
 export type ModuleVisibility = "publico" | "identificados" | "grupo" | "privado";
 export type MembershipStatus = "activo" | "inactivo" | "pendiente";
 export type GroupRole = "miembro" | "coordinador";
-export type RequestType = "acceso_modulo" | "ingreso_grupo" | "cambio_rol_grupo";
+export type RequestType =
+  | "acceso_modulo"
+  | "ingreso_grupo"
+  | "cambio_rol_grupo"
+  | "cambio_rol_global";
 export type RequestStatus = "pendiente" | "aprobada" | "rechazada" | "cancelada";
 export type AccessLevel = "lectura" | "escritura";
 export type AccessStatus = "vigente" | "revocado" | "caducado";
@@ -47,15 +51,29 @@ export type ModuloRow = {
   id_modulo: number;
   id_propietario: number;
   id_grupo: number | null;
+  nombre: string;
+  descripcion: string | null;
   visibilidad: ModuleVisibility;
   fecha_modificacion: MySqlDateTime | null;
   modificado_por: number | null;
+};
+
+export type EstacionRow = {
+  id_estacion: number;
+  id_modulo: number;
+  device_uid: string;
+  nombre: string;
+  location_detail: string | null;
+  ip_address: string | null;
+  fecha_registro: MySqlDateTime;
+  fecha_modificacion: MySqlDateTime | null;
 };
 
 export type SensorRow = {
   id_sensor: number;
   id_modulo: number;
   tipo: string;
+  alias: string | null;
 };
 
 export type VisualizacionRow = {
@@ -124,16 +142,26 @@ export type AuditoriaRow = {
   fecha: MySqlDateTime;
 };
 
+export type SesionAppRow = {
+  id_sesion: number;
+  id_usuario: number;
+  token_hash: string;
+  creada_en: MySqlDateTime;
+  expira_en: MySqlDateTime;
+};
+
 export type BioRedTables = {
   usuarios: UsuarioRow[];
   etiquetas: EtiquetaRow[];
   usuario_etiquetas: UsuarioEtiquetaRow[];
   grupos: GrupoRow[];
   modulos: ModuloRow[];
+  estaciones: EstacionRow[];
   sensores: SensorRow[];
   visualizacion: VisualizacionRow[];
   solicitudes: SolicitudRow[];
   grupo_usuarios: GrupoUsuarioRow[];
   accesos: AccesoRow[];
   auditorias: AuditoriaRow[];
+  sesiones_app: SesionAppRow[];
 };

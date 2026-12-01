@@ -1,6 +1,13 @@
 import Link from "next/link";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
+import { RefreshDataButton } from "@/components/modules/RefreshDataButton";
+import { RecentTelemetryTable, TelemetryDashboard } from "@/components/telemetry/TelemetryViews";
 import { getPublicCatalogData } from "@/lib/server/auth-store";
+import {
+  listTelemetryPoints,
+  SENSOR_MODELS,
+  type SensorModel,
+} from "@/lib/server/telemetry-store";
 
 type CatalogSearchParams = {
   sensor?: string;
@@ -15,10 +22,26 @@ const sensorLabels: Record<string, string> = {
   humedad: "Humedad",
   luz: "Luz",
   gas: "Gas",
+  dht22: "DHT22 · temperatura y humedad",
+  ldr: "LDR · luz",
+  mq135: "MQ-135 · calidad del aire",
+  max9814: "MAX9814 · audio",
 };
 
 function labelForSensor(type: string) {
   return sensorLabels[type.toLowerCase()] ?? type.charAt(0).toUpperCase() + type.slice(1);
+}
+
+function sensorModelForFilter(sensor: string): SensorModel | undefined {
+  return SENSOR_MODELS.find((model) => model.toLowerCase() === sensor.toLowerCase());
+}
+
+function formatReadingDate(value: string) {
+  return new Intl.DateTimeFormat("es-CO", {
+    dateStyle: "short",
+    timeStyle: "short",
+    timeZone: "America/Bogota",
+  }).format(new Date(value));
 }
 
 function moduleLabel(data: PublicCatalogData, moduleId: number) {
@@ -43,8 +66,8 @@ function explorePathForAction(action: string) {
 function DemoNotice() {
   return (
     <p className="rounded-md bg-primary-soft px-3.5 py-3 text-xs leading-[1.5] text-text">
-      La base de datos actual no registra telemetría histórica ni estado de conexión. Esta interfaz
-      muestra sensores configurados, no valores de medición.
+      Las mediciones corresponden a datos enviados por los dispositivos durante los últimos 30 días.
+      Un sensor sin lecturas no implica que esté desconectado.
     </p>
   );
 }
@@ -142,10 +165,16 @@ function CatalogFilters({
   );
 }
 
-function EmptyResults({ message }: { message: string }) {
+function EmptyResults({
+  title = "No hay resultados",
+  message,
+}: {
+  title?: string;
+  message: string;
+}) {
   return (
     <div className="rounded-brand border border-dashed border-border bg-surface p-8 text-center">
-      <p className="text-sm font-semibold text-text">No hay resultados</p>
+      <p className="text-sm font-semibold text-text">{title}</p>
       <p className="mt-1.5 text-xs text-text-muted">{message}</p>
     </div>
   );
@@ -184,10 +213,13 @@ export async function PublicModulesPage({
           <h1 className="text-[1.8125rem] leading-normal tracking-[-0.05rem] text-text">
             Módulos públicos
           </h1>
-          <p className="text-xs text-primary">
-            {filteredModules.length}{" "}
-            {filteredModules.length === 1 ? "módulo disponible" : "módulos disponibles"}
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-primary">
+              {filteredModules.length}{" "}
+              {filteredModules.length === 1 ? "módulo disponible" : "módulos disponibles"}
+            </p>
+            <RefreshDataButton />
+          </div>
         </div>
         <p className="text-[0.8125rem] leading-[1.45] text-text-muted">
           Consulta sensores y lecturas de acceso público sin necesidad de iniciar sesión.
@@ -202,7 +234,12 @@ export async function PublicModulesPage({
         group={selectedGroup}
       />
 
-      {filteredModules.length ? (
+      {data.modules.length === 0 ? (
+        <EmptyResults
+          title="Aún no hay módulos públicos"
+          message="Las vistas de módulos aparecerán aquí cuando haya estaciones con acceso público."
+        />
+      ) : filteredModules.length ? (
         <div className="overflow-x-auto rounded-brand border border-border bg-surface">
           <table className="w-full min-w-[42rem] border-collapse text-left">
             <thead className="bg-surface-subtle text-micro font-medium uppercase text-text-muted">
@@ -218,6 +255,9 @@ export async function PublicModulesPage({
               {filteredModules.map((module) => {
                 const label = moduleLabel(data, module.id_modulo);
                 const sensors = moduleSensors(data, module.id_modulo);
+                const latestReading = data.telemetrySummary.latestByModule.find(
+                  (reading) => reading.moduleId === module.id_modulo,
+                );
                 return (
                   <tr key={module.id_modulo} className="text-xs text-text">
                     <td className="px-3 py-3.5 sm:px-4">
@@ -234,7 +274,9 @@ export async function PublicModulesPage({
                       {sensors.map((sensor) => labelForSensor(sensor.tipo)).join(" · ") || "Sin sensores"}
                     </td>
                     <td className="px-3 py-3.5 text-text-muted sm:px-4">
-                      Sin lecturas registradas
+                      {latestReading
+                        ? `${latestReading.readingCount} · ${formatReadingDate(latestReading.receivedAt)}`
+                        : "Sin lecturas"}
                     </td>
                     <td className="px-3 py-3.5 sm:px-4">
                       <Link
@@ -275,6 +317,23 @@ export async function PublicReadingsPage({
   const data = await getPublicCatalogData();
   const selectedSensor = searchParams.sensor?.trim().toLowerCase() ?? "";
   const selectedModule = searchParams.modulo ?? "";
+  const parsedModuleId = /^\d+$/.test(selectedModule) ? Number(selectedModule) : undefined;
+  const moduleId = parsedModuleId !== undefined && Number.isSafeInteger(parsedModuleId)
+    ? parsedModuleId
+    : undefined;
+  const telemetrySensor = sensorModelForFilter(selectedSensor);
+  const moduleFilterInvalid =
+    Boolean(selectedModule) &&
+    (moduleId === undefined || !data.modules.some((item) => item.id_modulo === moduleId));
+  const sensorFilterInvalid = Boolean(selectedSensor) && telemetrySensor === undefined;
+  const points = moduleFilterInvalid || sensorFilterInvalid
+    ? []
+    : await listTelemetryPoints({
+        moduleId,
+        sensorType: telemetrySensor,
+        readingLimit: null,
+        publicOnly: true,
+      });
   return (
     <section className="flex w-full flex-col gap-6">
       <header className="flex flex-col gap-2.5">
@@ -288,10 +347,13 @@ export async function PublicReadingsPage({
           <h1 className="text-[1.8125rem] leading-normal tracking-[-0.05rem] text-text">
             Lecturas públicas
           </h1>
-          <p className="text-xs text-primary">Sin lecturas registradas</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-primary">{points.length} mediciones</p>
+            <RefreshDataButton />
+          </div>
         </div>
         <p className="text-[0.8125rem] leading-[1.45] text-text-muted">
-          Consulta el estado de disponibilidad de las lecturas asociadas a módulos públicos.
+          Historial de telemetría pública de los últimos 30 días. Selecciona un módulo para ver sus gráficas.
         </p>
       </header>
 
@@ -303,15 +365,27 @@ export async function PublicReadingsPage({
         module={selectedModule}
       />
 
-      <EmptyResults
-        message={
-          selectedSensor
-            ? `No hay lecturas públicas de ${labelForSensor(selectedSensor).toLowerCase()} registradas.`
-            : selectedModule
-              ? "El módulo seleccionado todavía no tiene lecturas registradas."
-              : "Todavía no hay telemetría registrada para los módulos públicos."
-        }
-      />
+      {moduleId !== undefined ? (
+        <TelemetryDashboard
+          points={points}
+          historyPoints={points}
+          emptyMessage={
+            selectedSensor
+              ? `No hay lecturas públicas de ${labelForSensor(selectedSensor).toLowerCase()} para este módulo en los últimos 30 días.`
+              : "Este módulo todavía no tiene telemetría pública en los últimos 30 días."
+          }
+        />
+      ) : points.length ? (
+        <RecentTelemetryTable points={points} scrollable />
+      ) : (
+        <EmptyResults
+          message={
+            selectedSensor
+              ? `No hay lecturas públicas de ${labelForSensor(selectedSensor).toLowerCase()} en los últimos 30 días.`
+              : "Todavía no hay telemetría para los módulos públicos en los últimos 30 días."
+          }
+        />
+      )}
 
       <DemoNotice />
     </section>
@@ -350,6 +424,11 @@ export async function PublicModuleDetailPage({
   }
 
   const label = moduleLabel(data, module.id_modulo);
+  const points = await listTelemetryPoints({
+    moduleId: module.id_modulo,
+    readingLimit: null,
+    publicOnly: true,
+  });
 
   return (
     <section className="flex w-full flex-col gap-6">
@@ -362,9 +441,12 @@ export async function PublicModuleDetailPage({
               { label: label?.label ?? `Módulo ${module.id_modulo}` },
             ]}
           />
-          <Link href={moduleAction} className="text-xs text-primary hover:underline">
-            ← Módulos públicos
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <RefreshDataButton />
+            <Link href={moduleAction} className="text-xs text-primary hover:underline">
+              ← Módulos públicos
+            </Link>
+          </div>
         </div>
         <h1 className="text-[1.8125rem] leading-normal tracking-[-0.05rem] text-text">
           {label?.label ?? `Módulo ${module.id_modulo}`}
@@ -373,18 +455,6 @@ export async function PublicModuleDetailPage({
           Módulo público · {label?.location ?? "Locación no especificada"}
         </p>
       </header>
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Sensores del módulo">
-        {moduleSensors(data, module.id_modulo).map((sensor) => (
-          <article
-            key={sensor.id_sensor}
-            className="flex flex-col gap-2 rounded-brand border border-border bg-surface p-4"
-          >
-            <p className="text-caption text-text-muted">{labelForSensor(sensor.tipo)}</p>
-            <p className="font-mono text-2xl text-text">Sin lecturas registradas</p>
-          </article>
-        ))}
-      </section>
 
       <section className="flex flex-col gap-3 rounded-brand border border-border bg-surface p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -396,9 +466,7 @@ export async function PublicModuleDetailPage({
             Ver todas las lecturas →
           </Link>
         </div>
-        <p className="text-xs text-text-muted">
-          Todavía no hay telemetría registrada para los sensores de este módulo.
-        </p>
+        <TelemetryDashboard points={points} historyPoints={points} />
       </section>
 
       <DemoNotice />

@@ -6,6 +6,7 @@ import {
   AdminRequestsPage,
   AdminUsersPage,
   type AdminGroup,
+  type AdminCoordinator,
   type AdminMembership,
   type AdminModule,
   type AdminRequest,
@@ -23,11 +24,12 @@ import {
   PublicModulesPage,
   PublicReadingsPage,
 } from "@/components/catalog/PublicCatalogPages";
-import { AuthorizedModulePage } from "@/components/workspace/PersonalPages";
+import { AuthorizedModulePage, ProfilePage } from "@/components/workspace/PersonalPages";
 import {
   listGovernanceRequests,
-  getGroupDetailForUser,
-  getPublicCatalogData,
+  listGlobalCoordinators,
+  listManageableModules,
+  listGovernanceLabels,
   listGovernanceMemberships,
   listGovernanceUsers,
   listGroupsForUser,
@@ -55,32 +57,21 @@ async function moduleInventory() {
   const actor = await requireAreaAccess("administrador");
   const [groups, publicData] = await Promise.all([
     listGroupsForUser(actor, "all"),
-    getPublicCatalogData(),
+    listManageableModules(actor),
   ]);
-  const details = await Promise.all(
-    groups.map((group) => getGroupDetailForUser(group.id_grupo, actor)),
-  );
-  const modules: AdminModule[] = details.flatMap((detail) =>
-    detail.modules.map((module) => ({
-      id_modulo: module.id_modulo,
-      grupo: detail.group.nombre,
-      visibilidad: module.visibilidad,
-      sensores: module.sensors,
+  const sensors: AdminSensor[] = publicData.flatMap((module) =>
+    module.sensores.map((sensor) => ({
+      id_sensor: sensor.id_sensor,
+      id_modulo: sensor.id_modulo,
+      tipo: sensor.tipo,
+      alias: sensor.alias,
     })),
   );
-  const groupedModuleIds = new Set(modules.map((module) => module.id_modulo));
-  for (const module of publicData.modules) {
-    if (module.id_grupo !== null || groupedModuleIds.has(module.id_modulo)) continue;
-    modules.push({
-      id_modulo: module.id_modulo,
-      grupo: "Sin grupo",
-      visibilidad: module.visibilidad,
-      sensores: publicData.sensors
-        .filter((sensor) => sensor.id_modulo === module.id_modulo)
-        .map((sensor) => sensor.tipo),
-    });
-  }
-  return { modules, sensors: publicData.sensors as AdminSensor[] };
+  return {
+    modules: publicData as AdminModule[],
+    sensors,
+    groups: groups.map(({ id_grupo, nombre }) => ({ id_grupo, nombre })),
+  };
 }
 
 export default async function Page({
@@ -95,32 +86,55 @@ export default async function Page({
   const query = await searchParams;
   const moduleBase = "/admin/explorar-modulos";
 
+  if (path === "/admin/cuenta") {
+    return <ProfilePage role="administrador" />;
+  }
   if (path === "/admin" || path === "/admin/resumen") {
     const data = await governanceData();
     return <AdminOverviewPage {...data} />;
   }
   if (path === "/admin/usuarios") {
-    const data = await governanceData();
-    return <AdminUsersPage users={data.users} memberships={data.memberships} groups={data.groups} />;
+    const [data, labels] = await Promise.all([
+      governanceData(),
+      listGovernanceLabels(),
+    ]);
+    return (
+      <AdminUsersPage
+        users={data.users}
+        memberships={data.memberships}
+        groups={data.groups}
+        labels={labels}
+      />
+    );
   }
   if (path === "/admin/auditoria") {
     const data = await governanceData();
     return <AdminAuditPage users={data.users} groups={data.groups} memberships={data.memberships} />;
   }
   if (path === "/admin/solicitudes") {
-    const data = await governanceData();
-    return <AdminRequestsPage requests={data.requests} />;
+    await requireAreaAccess("administrador");
+    const [requests, coordinators] = await Promise.all([
+      listGovernanceRequests(),
+      listGlobalCoordinators(),
+    ]);
+    return (
+      <AdminRequestsPage
+        requests={requests as AdminRequest[]}
+        coordinators={coordinators as AdminCoordinator[]}
+      />
+    );
   }
   if (path === "/admin/modulos") {
     const data = await moduleInventory();
-    return <AdminModulesPage modules={data.modules} />;
+    return <AdminModulesPage modules={data.modules} groups={data.groups} />;
   }
   if (/^\/admin\/modulos\/privados\/\d+$/.test(path)) {
     return <AuthorizedModulePage moduleId={Number(slug.at(-1))} role="administrador" />;
   }
   if (path === "/admin/catalogos") {
     const data = await moduleInventory();
-    return <AdminCatalogsPage sensors={data.sensors} />;
+    const labels = await listGovernanceLabels();
+    return <AdminCatalogsPage sensors={data.sensors} labels={labels} />;
   }
   if (path === "/admin/explorar-grupos") {
     return <GroupDirectoryPage role="administrador" scope="public" />;

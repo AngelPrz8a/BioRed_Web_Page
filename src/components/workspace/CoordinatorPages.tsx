@@ -2,12 +2,18 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   getGroupDetailForUser,
+  getUserGroupCreationStatus,
+  listManageableModules,
   listManagedGroups,
   type GroupDetailData,
   type GroupWorkspaceItem,
+  type ManageableModuleView,
 } from "@/lib/server/auth-store";
 import { getSessionUser } from "@/lib/server/authorization";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
+import { RefreshDataButton } from "@/components/modules/RefreshDataButton";
+import { CreateModuleForm, ManageModuleControls } from "@/components/modules/ModuleActions";
+import { MyVisualizationsPage } from "@/components/workspace/PersonalPages";
 import {
   GroupJoinRequestDecision,
   GroupMembershipStatusControl,
@@ -30,11 +36,12 @@ async function getCoordinatorGroups() {
   const user = await getSessionUser();
   if (
     !user ||
-    user.rol_global !== "usuario" ||
-    !user.memberships.some(
-      (membership) =>
-        membership.estado === "activo" && membership.rol_grupo === "coordinador",
-    )
+    user.rol_global === "administrador" ||
+    user.rol_global !== "coordinador" &&
+      !user.memberships.some(
+        (membership) =>
+          membership.estado === "activo" && membership.rol_grupo === "coordinador",
+      )
   ) {
     return { user, groups: [] as GroupWorkspaceItem[] };
   }
@@ -94,8 +101,8 @@ function EmptyGroups() {
     <div className="rounded-[0.625rem] border border-dashed border-border bg-surface p-8 text-center">
       <h2 className="text-sm font-semibold text-text">No tienes grupos activos asignados</h2>
       <p className="mt-2 text-xs leading-[1.55] text-text-muted">
-        Esta sección solo muestra grupos donde tu membresía de coordinador está activa. Un
-        administrador puede asignarte a un grupo.
+        No tienes todavía grupos coordinados. Con el rol global de coordinador puedes crear uno sin
+        pertenecer previamente a otro grupo.
       </p>
       <Link
         href={`${coordinatorBase}/explorar-grupos`}
@@ -106,7 +113,6 @@ function EmptyGroups() {
     </div>
   );
 }
-
 function GroupWorkspaceTabs({
   groupId,
   current,
@@ -209,7 +215,11 @@ function Metric({
 }
 
 export async function CoordinatorGroupSelectorPage() {
-  const { groups } = await getCoordinatorGroups();
+  const { user, groups } = await getCoordinatorGroups();
+  const creationStatus = user
+    ? await getUserGroupCreationStatus(user.id_usuario)
+    : null;
+  const canCreateGroups = creationStatus?.isCoordinator === true;
   return (
     <section className="flex w-full flex-col gap-6">
       <header className="flex flex-col gap-2.5">
@@ -232,12 +242,19 @@ export async function CoordinatorGroupSelectorPage() {
           <span className="text-xs font-semibold text-primary">
             {groups.length} {groups.length === 1 ? "grupo activo" : "grupos activos"}
           </span>
+          <Link
+            href={`${coordinatorBase}/grupos/nuevo`}
+            className="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-4 text-xs font-semibold text-surface hover-bright"
+          >
+            {canCreateGroups ? "Crear grupo" : "Solicitar rol de coordinador"}
+          </Link>
         </div>
       </header>
 
       <Notice>
         Solo se muestran grupos donde tu membresía activa tiene el rol de coordinador. La
-        coordinación no permite editar módulos ajenos ni asignar roles globales.
+        coordinación global permite acceder a esta área incluso antes de crear un grupo. El rol
+        dentro de cada grupo sigue determinando qué puede administrar allí.
       </Notice>
 
       {!groups.length ? (
@@ -460,29 +477,34 @@ export async function CoordinatorOverviewPage({ groupId }: { groupId?: string })
   );
 }
 
-function CoordinatorModules({ data }: { data: GroupDetailData }) {
+function CoordinatorModules({
+  data,
+  modules,
+}: {
+  data: GroupDetailData;
+  modules: ManageableModuleView[];
+}) {
   return (
     <section className="rounded-[0.625rem] border border-border bg-surface p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-semibold text-text">Módulos del grupo</h2>
-        <span className="text-caption text-text-muted">
-          {data.modules.length} visibles para tu acceso
-        </span>
+        <h2 className="text-base font-semibold text-text">Módulos de {data.group.nombre}</h2>
+        <span className="text-caption text-text-muted">{modules.length} módulos administrables</span>
       </div>
-      {data.modules.length ? (
+      {modules.length ? (
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[36rem] border-collapse text-left">
+          <table className="w-full min-w-[48rem] border-collapse text-left">
             <thead className="bg-surface-subtle text-micro uppercase text-text-muted">
               <tr>
                 <th scope="col" className="px-3 py-3">Módulo</th>
+                <th scope="col" className="px-3 py-3">Propietario</th>
                 <th scope="col" className="px-3 py-3">Sensores</th>
                 <th scope="col" className="px-3 py-3">Visibilidad</th>
                 <th scope="col" className="px-3 py-3">Ubicación</th>
-                <th scope="col" className="px-3 py-3">Permiso</th>
+                <th scope="col" className="px-3 py-3">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {data.modules.map((module) => (
+              {modules.map((module) => (
                 <tr key={module.id_modulo} className="text-xs text-text">
                   <td className="px-3 py-3.5 font-medium">
                     <Link
@@ -493,17 +515,24 @@ function CoordinatorModules({ data }: { data: GroupDetailData }) {
                       }
                       className="hover:text-primary hover:underline"
                     >
-                      {module.label}
+                      {module.station_name || module.nombre}
                     </Link>
                   </td>
+                  <td className="px-3 py-3.5 text-text-muted">{module.owner_name}</td>
                   <td className="px-3 py-3.5 text-text-muted">
-                    {module.sensors.length ? module.sensors.join(" · ") : "Sin sensores"}
+                    {module.sensores.length
+                      ? module.sensores.map((sensor) => sensor.alias || sensor.tipo).join(" · ")
+                      : "Sin sensores"}
                   </td>
                   <td className="px-3 py-3.5 text-text-muted">
                     {moduleVisibilityLabel(module.visibilidad)}
                   </td>
-                  <td className="px-3 py-3.5 text-text-muted">{module.location}</td>
-                  <td className="px-3 py-3.5 text-text-muted">Solo consulta</td>
+                  <td className="px-3 py-3.5 text-text-muted">
+                    {module.location_detail || "No especificada"}
+                  </td>
+                  <td className="px-3 py-3.5">
+                    <ManageModuleControls module={module} />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -511,12 +540,12 @@ function CoordinatorModules({ data }: { data: GroupDetailData }) {
         </div>
       ) : (
         <p className="mt-4 rounded-md border border-dashed border-border p-5 text-xs text-text-muted">
-          No hay módulos visibles para tu nivel de acceso.
+          No hay módulos en este grupo.
         </p>
       )}
       <p className="mt-4 text-caption leading-[1.55] text-text-muted">
-        Se muestran únicamente los módulos que el servidor autoriza para tu acceso. La
-        coordinación no concede permisos de edición sobre módulos ajenos.
+        Como coordinador puedes administrar los módulos del grupo, sin cambiar su propietario ni
+        moverlos a otros grupos.
       </p>
     </section>
   );
@@ -781,7 +810,9 @@ export async function CoordinatorGroupWorkspacePage({
   }
 
   const group = chooseGroup(groups, groupId)!;
-  const { data } = await getManagedGroup(group.id_grupo);
+  const { user, data } = await getManagedGroup(group.id_grupo);
+  const manageableModules =
+    section === "modules" ? await listManageableModules(user, group.id_grupo) : [];
   const title =
     section === "modules"
       ? "Módulos del grupo"
@@ -806,27 +837,34 @@ export async function CoordinatorGroupWorkspacePage({
   return (
     <section className="flex w-full flex-col gap-5">
       <GroupContext groups={groups} group={group} section={path} />
-      <header>
-        <h1 className="text-[1.8125rem] leading-normal tracking-[-0.05rem] text-text">{title}</h1>
-        <p className="mt-1 text-[0.8125rem] leading-[1.55] text-text-muted">
-          {section === "modules"
-            ? `Consulta los módulos asociados a ${group.nombre}.`
-            : section === "settings"
-              ? `Consulta el acceso efectivo y la configuración actual de ${group.nombre}.`
-              : section === "members"
-                ? `Consulta y administra las membresías de ${group.nombre} dentro de tu alcance.`
-                : section === "requests"
-                  ? `Revisa solicitudes de ingreso y decisiones registradas para ${group.nombre}.`
-                  : `Consulta la disponibilidad del registro local de ${group.nombre}.`}
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[1.8125rem] leading-normal tracking-[-0.05rem] text-text">{title}</h1>
+          <p className="mt-1 text-[0.8125rem] leading-[1.55] text-text-muted">
+            {section === "modules"
+              ? `Consulta los módulos asociados a ${group.nombre}.`
+              : section === "settings"
+                ? `Consulta el acceso efectivo y la configuración actual de ${group.nombre}.`
+                : section === "members"
+                  ? `Consulta y administra las membresías de ${group.nombre} dentro de tu alcance.`
+                  : section === "requests"
+                    ? `Revisa solicitudes de ingreso y decisiones registradas para ${group.nombre}.`
+                    : `Consulta la disponibilidad del registro local de ${group.nombre}.`}
+          </p>
+        </div>
+        {section === "modules" && <RefreshDataButton />}
       </header>
       {section === "modules" ? (
         <>
           <Notice>
-            Como coordinador puedes revisar los módulos autorizados para tu acceso. La edición de
-            módulos y sus permisos corresponde a sus propietarios o a administración.
+            Puedes administrar los módulos asociados a este grupo. Las lecturas históricas protegen
+            sensores, estaciones y módulos frente a eliminaciones.
           </Notice>
-          <CoordinatorModules data={data} />
+          <CoordinatorModules data={data} modules={manageableModules} />
+          <section className="rounded-[0.625rem] border border-border bg-surface p-4 sm:p-5">
+            <h2 className="mb-3 text-sm font-semibold text-text">Crear módulo para {group.nombre}</h2>
+            <CreateModuleForm groupId={group.id_grupo} defaultVisibility="grupo" />
+          </section>
         </>
       ) : section === "members" ? (
         <CoordinatorMembers data={data} />
@@ -862,7 +900,7 @@ export async function CoordinatorManagedGroupDetailPage({ groupId }: { groupId: 
 
 export async function CoordinatorPersonalModulesPage() {
   const { user, groups } = await getCoordinatorGroups();
-  if (!user || !groups.length) {
+  if (!user) {
     return (
       <section className="flex w-full flex-col gap-6">
         <h1 className="text-[1.8125rem] tracking-[-0.05rem] text-text">Mis módulos</h1>
@@ -870,46 +908,57 @@ export async function CoordinatorPersonalModulesPage() {
       </section>
     );
   }
-  const details = await Promise.all(
-    groups.map(async (group) => ({
-      group,
-      detail: await getGroupDetailForUser(group.id_grupo, user),
-    })),
-  );
-  const modules = details.flatMap(({ group, detail }) =>
-    detail.modules.map((module) => ({ ...module, groupName: group.nombre })),
-  );
+  const modules = await listManageableModules(user);
 
   return (
     <section className="flex w-full flex-col gap-6">
       <header className="flex flex-col gap-2.5">
         <Breadcrumbs items={[{ label: "Mi espacio" }, { label: "Mis módulos" }]} />
-        <h1 className="text-[1.8125rem] tracking-[-0.05rem] text-text">Módulos accesibles</h1>
-        <p className="max-w-3xl text-[0.8125rem] leading-[1.55] text-text-muted">
-          Consulta los módulos visibles en los grupos que coordinas. La coordinación no convierte
-          estos módulos en propiedad personal ni habilita su edición.
-        </p>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[1.8125rem] tracking-[-0.05rem] text-text">Módulos administrables</h1>
+            <p className="max-w-3xl text-[0.8125rem] leading-[1.55] text-text-muted">
+              Administra los módulos que te pertenecen y los asociados a los grupos que coordinas.
+              Las lecturas históricas nunca se eliminan.
+            </p>
+          </div>
+          <RefreshDataButton />
+        </div>
       </header>
+      {groups.length > 0 && (
+        <section className="rounded-[0.625rem] border border-border bg-surface p-4 sm:p-5">
+          <h2 className="mb-3 text-sm font-semibold text-text">Crear módulo</h2>
+          <CreateModuleForm groups={groups.map(({ id_grupo, nombre }) => ({ id_grupo, nombre }))} />
+        </section>
+      )}
       {modules.length ? (
         <div className="overflow-x-auto rounded-[0.625rem] border border-border bg-surface">
-          <table className="w-full min-w-[38rem] border-collapse text-left">
+          <table className="w-full min-w-[52rem] border-collapse text-left">
             <thead className="bg-surface-subtle text-micro uppercase text-text-muted">
               <tr>
                 <th scope="col" className="px-4 py-3">Módulo</th>
                 <th scope="col" className="px-4 py-3">Grupo</th>
+                <th scope="col" className="px-4 py-3">Propietario</th>
                 <th scope="col" className="px-4 py-3">Sensores</th>
-                <th scope="col" className="px-4 py-3">Permiso</th>
+                <th scope="col" className="px-4 py-3">Visibilidad</th>
+                <th scope="col" className="px-4 py-3">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {modules.map((module) => (
-                <tr key={`${module.groupName}-${module.id_modulo}`} className="text-xs text-text">
-                  <td className="px-4 py-3.5 font-medium">{module.label}</td>
-                  <td className="px-4 py-3.5 text-text-muted">{module.groupName}</td>
+                <tr key={module.id_modulo} className="text-xs text-text">
+                  <td className="px-4 py-3.5 font-medium">{module.station_name || module.nombre}</td>
+                  <td className="px-4 py-3.5 text-text-muted">{module.group_name || "Sin grupo"}</td>
+                  <td className="px-4 py-3.5 text-text-muted">{module.owner_name}</td>
                   <td className="px-4 py-3.5 text-text-muted">
-                    {module.sensors.length ? module.sensors.join(" · ") : "Sin sensores"}
+                    {module.sensores.length
+                      ? module.sensores.map((sensor) => sensor.alias || sensor.tipo).join(" · ")
+                      : "Sin sensores"}
                   </td>
-                  <td className="px-4 py-3.5 text-text-muted">Solo consulta</td>
+                  <td className="px-4 py-3.5 text-text-muted">{moduleVisibilityLabel(module.visibilidad)}</td>
+                  <td className="px-4 py-3.5">
+                    <ManageModuleControls module={module} />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -917,7 +966,7 @@ export async function CoordinatorPersonalModulesPage() {
         </div>
       ) : (
         <div className="rounded-[0.625rem] border border-dashed border-border bg-surface p-8 text-center text-xs text-text-muted">
-          No hay módulos visibles para tu acceso en los grupos coordinados.
+          No hay módulos que puedas administrar todavía.
         </div>
       )}
     </section>
@@ -925,57 +974,5 @@ export async function CoordinatorPersonalModulesPage() {
 }
 
 export function CoordinatorVisualizationsPage() {
-  return (
-    <section className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2.5">
-        <Breadcrumbs items={[{ label: "Mi espacio" }, { label: "Mis visualizaciones" }]} />
-        <h1 className="text-[1.8125rem] tracking-[-0.05rem] text-text">Mis visualizaciones</h1>
-        <p className="max-w-3xl text-[0.8125rem] leading-[1.55] text-text-muted">
-          Las visualizaciones guardadas de usuario no están disponibles en este flujo. Puedes
-          consultar las lecturas que tu acceso permite.
-        </p>
-      </header>
-      <section className="rounded-[0.625rem] border border-border bg-surface p-5">
-        <h2 className="text-sm font-semibold text-text">No hay una vista personal conectada</h2>
-        <p className="mt-2 text-xs leading-[1.55] text-text-muted">
-          No se muestran gráficas de ejemplo como si fueran visualizaciones guardadas. La sección
-          de lecturas presenta por separado los datos disponibles para consulta.
-        </p>
-        <Link
-          href={`${coordinatorBase}/lecturas`}
-          className="mt-4 inline-flex min-h-9 items-center rounded-md bg-primary px-4 text-xs font-semibold text-surface hover-bright"
-        >
-          Consultar lecturas
-        </Link>
-      </section>
-    </section>
-  );
-}
-
-export function CoordinatorPersonalRequestsPage() {
-  return (
-    <section className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2.5">
-        <Breadcrumbs items={[{ label: "Mi espacio" }, { label: "Mis solicitudes" }]} />
-        <h1 className="text-[1.8125rem] tracking-[-0.05rem] text-text">Mis solicitudes</h1>
-        <p className="max-w-3xl text-[0.8125rem] leading-[1.55] text-text-muted">
-          Esta vista no dispone de una consulta autorizada para solicitudes personales. No se
-          infiere un historial a partir de las solicitudes que recibes como coordinador.
-        </p>
-      </header>
-      <section className="rounded-[0.625rem] border border-border bg-surface p-5">
-        <h2 className="text-sm font-semibold text-text">Revisa las solicitudes que coordinas</h2>
-        <p className="mt-2 text-xs leading-[1.55] text-text-muted">
-          Las solicitudes de ingreso pendientes de tus grupos están disponibles en la sección de
-          gestión del grupo.
-        </p>
-        <Link
-          href={`${coordinatorBase}/grupo/solicitudes`}
-          className="mt-4 inline-flex min-h-9 items-center rounded-md border border-border px-4 text-xs font-semibold text-primary hover:bg-surface-subtle"
-        >
-          Solicitudes del grupo
-        </Link>
-      </section>
-    </section>
-  );
+  return <MyVisualizationsPage role="coordinador" />;
 }

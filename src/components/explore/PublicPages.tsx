@@ -43,9 +43,13 @@ function SummaryMetrics({ data }: { data: PublicCatalogData }) {
     },
     {
       key: "telemetry",
-      label: "Telemetría",
-      value: "No disponible",
-      detail: "La base de datos actual no registra lecturas",
+      label: (
+        <Link href="/lecturas" className="hover:text-primary hover:underline">
+          Telemetría pública
+        </Link>
+      ),
+      value: data.telemetrySummary.totalReadings.toLocaleString("es-CO"),
+      detail: "Lecturas de los últimos 30 días",
     },
   ];
 

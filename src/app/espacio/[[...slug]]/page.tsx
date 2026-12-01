@@ -96,7 +96,9 @@ export default async function Page({
   if (path === "/espacio/solicitudes/acceso-modulo") {
     return <ModuleAccessPage />;
   }
-  if (path === "/espacio/cuenta" || path === "/espacio/perfil") return <ProfilePage />;
+  if (path === "/espacio/cuenta" || path === "/espacio/perfil") {
+    return <ProfilePage role="identificado" />;
+  }
 
   notFound();
 }

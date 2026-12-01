@@ -3,11 +3,13 @@ import { notFound } from "next/navigation";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import {
   getGroupDetailForUser,
+  listManageableModules,
   listGroupsForUser,
   listManagedGroups,
   type AuthenticatedUser,
   type GroupDetailData,
   type GroupWorkspaceItem,
+  type ManageableModuleView,
 } from "@/lib/server/auth-store";
 import { getSessionUser } from "@/lib/server/authorization";
 import {
@@ -16,6 +18,10 @@ import {
   GroupJoinRequestDecision,
   GroupMembershipStatusControl,
 } from "./GroupActions";
+import {
+  CreateModuleForm,
+  ManageModuleControls,
+} from "@/components/modules/ModuleActions";
 
 type AppRole = "particular" | "identificado" | "coordinador" | "administrador";
 type GroupScope = "public" | "member" | "coordinator" | "all";
@@ -50,7 +56,7 @@ function directoryGroupPath(role: AppRole, scope: GroupScope, groupId: number) {
 
 function modulePath(
   role: AppRole,
-  module: GroupDetailData["modules"][number],
+  module: Pick<GroupDetailData["modules"][number], "id_modulo" | "visibilidad">,
 ) {
   if (role === "particular") return `/modulos/${module.id_modulo}`;
   const base = roleBase[role];
@@ -61,6 +67,13 @@ function modulePath(
 
 function visibilityLabel(visibility: "publico" | "privado") {
   return visibility === "publico" ? "Público" : "Privado";
+}
+
+function moduleVisibilityLabel(visibility: GroupDetailData["modules"][number]["visibilidad"]) {
+  if (visibility === "publico") return "Público";
+  if (visibility === "privado") return "Privado";
+  if (visibility === "identificados") return "Solo identificados";
+  return "Grupo";
 }
 
 function formatCreatedAt(value: string) {
@@ -216,38 +229,67 @@ export async function GroupDirectoryPage({
   );
 }
 
-function GroupModules({ data, role }: { data: GroupDetailData; role: AppRole }) {
+function GroupModules({
+  data,
+  role,
+  manageableModules,
+}: {
+  data: GroupDetailData;
+  role: AppRole;
+  manageableModules?: ManageableModuleView[];
+}) {
+  const rows = manageableModules
+    ? manageableModules.map((module) => ({
+        id: module.id_modulo,
+        label: module.station_name || module.nombre,
+        sensors: module.sensores.map((sensor) => sensor.alias || sensor.tipo),
+        visibility: module.visibilidad,
+        location: module.location_detail || "No especificada",
+        management: <ManageModuleControls module={module} />,
+      }))
+    : data.modules.map((module) => ({
+        id: module.id_modulo,
+        label: module.label,
+        sensors: module.sensors,
+        visibility: module.visibilidad,
+        location: module.location,
+        management: null,
+      }));
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-base font-semibold text-text">Módulos del grupo</h2>
-        <span className="text-caption text-text-muted">{data.modules.length} visibles para ti</span>
+        <span className="text-caption text-text-muted">
+          {rows.length} {manageableModules ? "administrables" : "visibles para ti"}
+        </span>
       </div>
-      {data.modules.length ? (
+      {rows.length ? (
         <div className="overflow-x-auto rounded-[0.625rem] border border-border bg-surface">
-          <table className="w-full min-w-[36rem] border-collapse text-left">
+          <table className="w-full min-w-[44rem] border-collapse text-left">
             <thead className="bg-surface-subtle text-micro uppercase text-text-muted">
               <tr>
                 <th scope="col" className="px-4 py-3">Módulo</th>
                 <th scope="col" className="px-4 py-3">Sensores</th>
                 <th scope="col" className="px-4 py-3">Visibilidad</th>
                 <th scope="col" className="px-4 py-3">Ubicación</th>
+                {manageableModules && <th scope="col" className="px-4 py-3">Acciones</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {data.modules.map((module) => (
-                <tr key={module.id_modulo} className="text-xs text-text">
+              {rows.map((module) => (
+                <tr key={module.id} className="text-xs text-text">
                   <td className="px-4 py-3.5">
                     <Link
-                      href={modulePath(role, module)}
+                      href={modulePath(role, { id_modulo: module.id, visibilidad: module.visibility })}
                       className="font-semibold hover:text-primary hover:underline"
                     >
                       {module.label}
                     </Link>
                   </td>
                   <td className="px-4 py-3.5 text-text-muted">{module.sensors.join(" · ") || "Sin sensores"}</td>
-                  <td className="px-4 py-3.5 text-text-muted">{visibilityLabel(module.visibilidad === "privado" ? "privado" : "publico")}</td>
+                  <td className="px-4 py-3.5 text-text-muted">{moduleVisibilityLabel(module.visibility)}</td>
                   <td className="px-4 py-3.5 text-text-muted">{module.location}</td>
+                  {manageableModules && <td className="px-4 py-3.5">{module.management}</td>}
                 </tr>
               ))}
             </tbody>
@@ -257,6 +299,12 @@ function GroupModules({ data, role }: { data: GroupDetailData; role: AppRole }) 
         <div className="rounded-md border border-dashed border-border bg-surface p-5 text-xs text-text-muted">
           No hay módulos visibles para tu nivel de acceso.
         </div>
+      )}
+      {manageableModules && (
+        <section className="rounded-md border border-border bg-surface p-4">
+          <h3 className="mb-3 text-xs font-semibold text-text">Crear módulo para {data.group.nombre}</h3>
+          <CreateModuleForm groupId={data.group.id_grupo} defaultVisibility="grupo" />
+        </section>
       )}
     </section>
   );
@@ -379,6 +427,8 @@ export async function GroupDetailPage({
     }
     throw error;
   }
+  const manageableModules =
+    data.canManage && user ? await listManageableModules(user, groupId) : undefined;
   const root = role === "particular" ? "/" : roleBase[role];
   const groupsHref =
     role === "particular" || role === "administrador"
@@ -459,7 +509,7 @@ export async function GroupDetailPage({
         </p>
       )}
 
-      <GroupModules data={data} role={role} />
+      <GroupModules data={data} role={role} manageableModules={manageableModules} />
       <GroupGovernance data={data} />
     </section>
   );

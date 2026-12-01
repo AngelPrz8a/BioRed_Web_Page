@@ -19,8 +19,8 @@ const sections = [
   {
     title: "Almacenamiento",
     paragraphs: [
-    "Los datos de cuenta, las sesiones y la gobernanza se almacenan en la base de datos MySQL configurada para el servicio.",
-    "La base de datos actual no almacena telemetría histórica ni mediciones en vivo.",
+      "Los datos de cuenta, las sesiones, la gobernanza, las estaciones y las lecturas de sensores se almacenan en la base de datos MySQL configurada para el servicio.",
+      "Las lecturas no tienen aún un plazo automático de eliminación. Solo se muestran públicamente cuando el módulo está configurado con visibilidad pública.",
     ],
   },
   {
