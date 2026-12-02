@@ -2,7 +2,12 @@ import Link from "next/link";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { RefreshDataButton } from "@/components/modules/RefreshDataButton";
 import { RecentTelemetryTable, TelemetryDashboard } from "@/components/telemetry/TelemetryViews";
-import { getPublicCatalogData } from "@/lib/server/auth-store";
+import {
+  getPublicCatalogData,
+  listPersonalVisualizationSources,
+} from "@/lib/server/auth-store";
+import { getSessionUser } from "@/lib/server/authorization";
+import { preferencesForModule } from "@/lib/telemetry-visualizations";
 import {
   listTelemetryPoints,
   SENSOR_MODELS,
@@ -326,6 +331,7 @@ export async function PublicReadingsPage({
     Boolean(selectedModule) &&
     (moduleId === undefined || !data.modules.some((item) => item.id_modulo === moduleId));
   const sensorFilterInvalid = Boolean(selectedSensor) && telemetrySensor === undefined;
+  const rangeAnchor = new Date().toISOString();
   const points = moduleFilterInvalid || sensorFilterInvalid
     ? []
     : await listTelemetryPoints({
@@ -334,6 +340,13 @@ export async function PublicReadingsPage({
         readingLimit: null,
         publicOnly: true,
       });
+  const user = moduleId !== undefined ? await getSessionUser() : null;
+  const visualizations =
+    user && moduleId !== undefined
+      ? await listPersonalVisualizationSources(user.id_usuario)
+      : [];
+  const sensorPreferences =
+    moduleId === undefined ? {} : preferencesForModule(visualizations, moduleId);
   return (
     <section className="flex w-full flex-col gap-6">
       <header className="flex flex-col gap-2.5">
@@ -353,7 +366,7 @@ export async function PublicReadingsPage({
           </div>
         </div>
         <p className="text-[0.8125rem] leading-[1.45] text-text-muted">
-          Historial de telemetría pública de los últimos 30 días. Selecciona un módulo para ver sus gráficas.
+          Historial de telemetría pública. Selecciona un módulo para consultar sus gráficos por sensor y sus rangos configurados.
         </p>
       </header>
 
@@ -374,6 +387,8 @@ export async function PublicReadingsPage({
               ? `No hay lecturas públicas de ${labelForSensor(selectedSensor).toLowerCase()} para este módulo en los últimos 30 días.`
               : "Este módulo todavía no tiene telemetría pública en los últimos 30 días."
           }
+          sensorPreferences={sensorPreferences}
+          rangeAnchor={rangeAnchor}
         />
       ) : points.length ? (
         <RecentTelemetryTable points={points} scrollable />
@@ -424,11 +439,17 @@ export async function PublicModuleDetailPage({
   }
 
   const label = moduleLabel(data, module.id_modulo);
-  const points = await listTelemetryPoints({
-    moduleId: module.id_modulo,
-    readingLimit: null,
-    publicOnly: true,
-  });
+  const user = await getSessionUser();
+  const rangeAnchor = new Date().toISOString();
+  const [points, visualizations] = await Promise.all([
+    listTelemetryPoints({
+      moduleId: module.id_modulo,
+      readingLimit: null,
+      publicOnly: true,
+    }),
+    user ? listPersonalVisualizationSources(user.id_usuario) : Promise.resolve([]),
+  ]);
+  const sensorPreferences = preferencesForModule(visualizations, module.id_modulo);
 
   return (
     <section className="flex w-full flex-col gap-6">
@@ -466,7 +487,12 @@ export async function PublicModuleDetailPage({
             Ver todas las lecturas →
           </Link>
         </div>
-        <TelemetryDashboard points={points} historyPoints={points} />
+        <TelemetryDashboard
+          points={points}
+          historyPoints={points}
+          sensorPreferences={sensorPreferences}
+          rangeAnchor={rangeAnchor}
+        />
       </section>
 
       <DemoNotice />

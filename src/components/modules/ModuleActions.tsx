@@ -363,15 +363,35 @@ export function ManageModuleControls({
             </select>
           </label>
           {canChangeGroup && (
-            <label className="flex flex-col gap-1 text-caption font-semibold text-text sm:col-span-2">
-              Grupo
-              <select name="id_grupo" defaultValue={module.id_grupo ?? ""} className="h-9 rounded-md border border-border bg-background px-3 text-xs font-normal">
-                <option value="">Sin grupo</option>
-                {groups.map((group) => (
-                  <option key={group.id_grupo} value={group.id_grupo}>{group.nombre}</option>
-                ))}
-              </select>
-            </label>
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <label className="flex flex-col gap-1 text-caption font-semibold text-text">
+                Compartir con un grupo
+                <select
+                  name="id_grupo"
+                  defaultValue={module.id_grupo ?? ""}
+                  onChange={(event) => {
+                    const visibility = event.currentTarget.form?.elements.namedItem("visibilidad");
+                    if (!(visibility instanceof HTMLSelectElement)) return;
+                    if (event.currentTarget.value && visibility.value === "privado") {
+                      visibility.value = "grupo";
+                    } else if (!event.currentTarget.value && visibility.value === "grupo") {
+                      visibility.value = "privado";
+                    }
+                    setNotice(null);
+                  }}
+                  className="h-9 rounded-md border border-border bg-background px-3 text-xs font-normal"
+                >
+                  <option value="">No compartir con un grupo</option>
+                  {groups.map((group) => (
+                    <option key={group.id_grupo} value={group.id_grupo}>{group.nombre}</option>
+                  ))}
+                </select>
+              </label>
+              <p className="text-caption font-normal text-text-muted">
+                Al asociarlo a un grupo, la visibilidad privada cambia a «Grupo» para que sus
+                miembros puedan consultarlo. Puedes elegir otra visibilidad si lo prefieres.
+              </p>
+            </div>
           )}
           <label className="flex flex-col gap-1 text-caption font-semibold text-text sm:col-span-2">
             Descripción

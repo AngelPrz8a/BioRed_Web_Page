@@ -1422,6 +1422,68 @@ export async function registerUser(input: { name: string; email: string; passwor
   }
 }
 
+export async function updateOwnProfile(
+  userId: number,
+  input: { nombre: string; correo: string },
+) {
+  const name = input.nombre.trim();
+  const email = input.correo.trim().toLowerCase();
+  if (name.length < 2 || name.length > 100) {
+    throw new AuthError("Escribe un nombre entre 2 y 100 caracteres.", 400);
+  }
+  if (email.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new AuthError("Escribe un correo electrónico válido.", 400);
+  }
+
+  try {
+    return await withTransaction(async (connection) => {
+      const user = await connectionOne<UsuarioRow & RowDataPacket>(
+        connection,
+        "SELECT * FROM usuarios WHERE id_usuario = ? FOR UPDATE",
+        [userId],
+      );
+      if (!user) throw new AuthError("No se encontró la cuenta.", 404);
+      const nameChanged = name !== user.nombre;
+      const emailChanged = email !== user.correo;
+      if (!nameChanged && !emailChanged) {
+        return { id_usuario: user.id_usuario, nombre: user.nombre, correo: user.correo };
+      }
+
+      await connection.execute(
+        "UPDATE usuarios SET nombre = ?, correo = ? WHERE id_usuario = ?",
+        [name, email, userId],
+      );
+      if (nameChanged) {
+        await audit(connection, {
+          entidad: "usuarios",
+          entidad_id: userId,
+          accion: "UPDATE",
+          campo: "nombre",
+          valor_anterior: user.nombre,
+          valor_nuevo: name,
+          usuario_id: userId,
+          id_grupo_contexto: null,
+        });
+      }
+      if (emailChanged) {
+        await audit(connection, {
+          entidad: "usuarios",
+          entidad_id: userId,
+          accion: "UPDATE",
+          campo: "correo",
+          valor_anterior: user.correo,
+          valor_nuevo: email,
+          usuario_id: userId,
+          id_grupo_contexto: null,
+        });
+      }
+      return { id_usuario: user.id_usuario, nombre: name, correo: email };
+    });
+  } catch (error) {
+    handleDuplicate(error, "Ya existe una cuenta con ese correo.");
+  }
+}
+
 function tokenHash(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -1988,6 +2050,20 @@ async function isActiveGroupCoordinator(
   ));
 }
 
+async function isActiveGroupMember(
+  connection: PoolConnection,
+  groupId: number,
+  userId: number,
+) {
+  return Boolean(await connectionOne<RowDataPacket>(
+    connection,
+    `SELECT id_grupo_usuarios FROM grupo_usuarios
+     WHERE id_grupo = ? AND id_usuario = ? AND estado = 'activo'
+     LIMIT 1 FOR UPDATE`,
+    [groupId, userId],
+  ));
+}
+
 async function requireExistingGroup(connection: PoolConnection, groupId: number) {
   const group = await connectionOne<RowDataPacket>(
     connection,
@@ -2267,9 +2343,9 @@ export async function updatePersonalModule(
       }
       if (
         input.id_grupo !== null &&
-        !await isActiveGroupCoordinator(connection, input.id_grupo, actor.id_usuario)
+        !await isActiveGroupMember(connection, input.id_grupo, actor.id_usuario)
       ) {
-        throw new AuthError("Solo puedes asignar el módulo a un grupo que coordinas.", 403);
+        throw new AuthError("Solo puedes asociar el módulo a un grupo donde tienes membresía activa.", 403);
       }
     }
     await connection.execute(
@@ -2623,7 +2699,25 @@ export async function deletePersonalStation(stationId: number, actor: Authentica
 
 export async function listPersonalVisualizations(userId: number): Promise<PersonalVisualizationView[]> {
   return queryRows<PersonalVisualizationView & RowDataPacket>(
-    "SELECT * FROM visualizacion WHERE id_usuario = ? ORDER BY fecha_creacion DESC",
+    `SELECT v.*
+     FROM visualizacion v
+     WHERE v.id_usuario = ?
+       AND NOT EXISTS (
+         SELECT 1
+         FROM visualizacion newer
+         WHERE newer.id_usuario = v.id_usuario
+           AND newer.id_sensor = v.id_sensor
+           AND (
+             COALESCE(newer.fecha_modificacion, newer.fecha_creacion) >
+               COALESCE(v.fecha_modificacion, v.fecha_creacion)
+             OR (
+               COALESCE(newer.fecha_modificacion, newer.fecha_creacion) =
+                 COALESCE(v.fecha_modificacion, v.fecha_creacion)
+               AND newer.id_visualizacion > v.id_visualizacion
+             )
+           )
+       )
+     ORDER BY v.fecha_modificacion DESC, v.fecha_creacion DESC`,
     [userId],
   );
 }
@@ -2636,12 +2730,27 @@ export async function listPersonalVisualizationSources(
      FROM visualizacion v
      JOIN sensores s ON s.id_sensor = v.id_sensor
      WHERE v.id_usuario = ?
-     ORDER BY v.fecha_creacion DESC`,
+       AND NOT EXISTS (
+         SELECT 1
+         FROM visualizacion newer
+         WHERE newer.id_usuario = v.id_usuario
+           AND newer.id_sensor = v.id_sensor
+           AND (
+             COALESCE(newer.fecha_modificacion, newer.fecha_creacion) >
+               COALESCE(v.fecha_modificacion, v.fecha_creacion)
+             OR (
+               COALESCE(newer.fecha_modificacion, newer.fecha_creacion) =
+                 COALESCE(v.fecha_modificacion, v.fecha_creacion)
+               AND newer.id_visualizacion > v.id_visualizacion
+             )
+           )
+       )
+     ORDER BY v.fecha_modificacion DESC, v.fecha_creacion DESC`,
     [userId],
   );
 }
 
-export async function createPersonalVisualization(
+export async function savePersonalVisualization(
   userId: number,
   input: { id_sensor: number; tipo: string; configuracion: unknown },
 ) {
@@ -2660,13 +2769,53 @@ export async function createPersonalVisualization(
     module.visibilidad === "publico" ||
     module.visibilidad === "identificados";
   if (!canSee) throw new AuthError("No tienes acceso al sensor seleccionado.", 403);
-  const result = await execute(
-    "INSERT INTO visualizacion (id_sensor, id_usuario, tipo, configuracion) VALUES (?, ?, ?, ?)",
-    [input.id_sensor, userId, input.tipo, JSON.stringify(input.configuracion)],
-  );
+  await withTransaction(async (connection) => {
+    const [existingRows] = await connection.execute<
+      (RowDataPacket & { id_visualizacion: number })[]
+    >(
+      `SELECT id_visualizacion
+       FROM visualizacion
+       WHERE id_sensor = ? AND id_usuario = ?
+       ORDER BY COALESCE(fecha_modificacion, fecha_creacion) DESC, id_visualizacion DESC
+       FOR UPDATE`,
+      [input.id_sensor, userId],
+    );
+    const existing = existingRows[0];
+    if (existing) {
+      await connection.execute(
+        `UPDATE visualizacion
+         SET tipo = ?, configuracion = ?
+         WHERE id_visualizacion = ?`,
+        [input.tipo, JSON.stringify(input.configuracion), existing.id_visualizacion],
+      );
+      await connection.execute(
+        `DELETE FROM visualizacion
+         WHERE id_sensor = ? AND id_usuario = ? AND id_visualizacion <> ?`,
+        [input.id_sensor, userId, existing.id_visualizacion],
+      );
+      return;
+    }
+    await connection.execute(
+      `INSERT INTO visualizacion (id_sensor, id_usuario, tipo, configuracion)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE tipo = ?, configuracion = ?`,
+      [
+        input.id_sensor,
+        userId,
+        input.tipo,
+        JSON.stringify(input.configuracion),
+        input.tipo,
+        JSON.stringify(input.configuracion),
+      ],
+    );
+  });
   return queryOne<PersonalVisualizationView & RowDataPacket>(
-    "SELECT * FROM visualizacion WHERE id_visualizacion = ?",
-    [result.insertId],
+    `SELECT *
+     FROM visualizacion
+     WHERE id_sensor = ? AND id_usuario = ?
+     ORDER BY COALESCE(fecha_modificacion, fecha_creacion) DESC, id_visualizacion DESC
+     LIMIT 1`,
+    [input.id_sensor, userId],
   );
 }
 

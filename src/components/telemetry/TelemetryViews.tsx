@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import type { TelemetryPoint } from "@/lib/server/telemetry-store";
-
-export type TelemetryChartType = "línea" | "barra" | "área";
+import type {
+  SensorChartPreference,
+  TelemetryChartType,
+} from "@/lib/telemetry-visualizations";
 
 function formatValue(value: number | null, unit: string) {
   if (value === null || !Number.isFinite(value)) return "Dato no válido";
@@ -16,6 +18,16 @@ function formatDate(value: string) {
     timeStyle: "short",
     timeZone: "America/Bogota",
   }).format(new Date(value));
+}
+
+function formatGapDuration(durationMs: number) {
+  const totalMinutes = Math.max(1, Math.round(durationMs / 60_000));
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days) return `${days} ${days === 1 ? "día" : "días"}${hours ? ` ${hours} h` : ""}`;
+  if (hours) return `${hours} h${minutes ? ` ${minutes} min` : ""}`;
+  return `${minutes} min`;
 }
 
 function pointKey(point: TelemetryPoint) {
@@ -70,15 +82,45 @@ function filterTelemetryPoints(
   });
 }
 
-function groupSeries(points: TelemetryPoint[]) {
-  const series = new Map<
-    string,
-    { moduleId: number; sensorId: number; metric: string; unit: string; points: TelemetryPoint[] }
-  >();
+function countTelemetryReadings(points: TelemetryPoint[]) {
+  return new Set(points.map((point) => point.readingId)).size;
+}
+
+function limitTelemetryReadings(points: TelemetryPoint[], readingLimit: string) {
+  if (readingLimit === "all") return points;
+  const limit = Number(readingLimit);
+  if (!Number.isFinite(limit) || limit < 1) return [];
+  const readingIds = new Set<number>();
   for (const point of points) {
-    const key = `${point.moduleId}:${point.sensorId}:${point.metric}:${point.unit}`;
+    readingIds.add(point.readingId);
+    if (readingIds.size >= limit) break;
+  }
+  return points.filter((point) => readingIds.has(point.readingId));
+}
+
+function filterBySensorRange(
+  points: TelemetryPoint[],
+  preferences: Record<number, SensorChartPreference>,
+  referenceTime: number,
+) {
+  return points.filter((point) => {
+    const rangeHours = preferences[point.sensorId]?.rangeHours ?? 720;
+    return Date.parse(point.receivedAt) >= referenceTime - rangeHours * 60 * 60 * 1000;
+  });
+}
+
+type MetricSeries = {
+  sensorId: number;
+  metric: string;
+  unit: string;
+  points: TelemetryPoint[];
+};
+
+function groupSeries(points: TelemetryPoint[]): MetricSeries[] {
+  const series = new Map<string, MetricSeries>();
+  for (const point of points) {
+    const key = `${point.sensorId}:${point.metric}:${point.unit}`;
     const current = series.get(key) ?? {
-      moduleId: point.moduleId,
       sensorId: point.sensorId,
       metric: point.metric,
       unit: point.unit,
@@ -87,12 +129,17 @@ function groupSeries(points: TelemetryPoint[]) {
     current.points.push(point);
     series.set(key, current);
   }
-  return [...series.values()].map((item) => ({
-    ...item,
-    points: item.points.sort(
-      (left, right) => Date.parse(left.receivedAt) - Date.parse(right.receivedAt),
-    ),
-  }));
+  return [...series.values()]
+    .map((item) => ({
+      ...item,
+      points: item.points.sort(
+        (left, right) => Date.parse(left.receivedAt) - Date.parse(right.receivedAt),
+      ),
+    }))
+    .sort(
+      (left, right) =>
+        left.sensorId - right.sensorId || left.metric.localeCompare(right.metric, "es"),
+    );
 }
 
 type ChartSegment = {
@@ -102,6 +149,7 @@ type ChartSegment = {
   isPlottable: boolean;
   startAt: string;
   endAt: string;
+  gapBeforeMs: number | null;
   readingCount: number;
   sourceStart: number;
   sourceEnd: number;
@@ -109,17 +157,35 @@ type ChartSegment = {
 
 function compressChartPoints(points: TelemetryPoint[]): ChartSegment[] {
   const segments: ChartSegment[] = [];
+  const intervals = points
+    .slice(1)
+    .map((point, index) => Date.parse(point.receivedAt) - Date.parse(points[index].receivedAt))
+    .filter((interval) => Number.isFinite(interval) && interval > 0)
+    .sort((left, right) => left - right);
+  const typicalInterval = intervals.length
+    ? intervals[Math.floor((intervals.length - 1) / 2)]
+    : 0;
   points.forEach((point, index) => {
     const isPlottable =
       point.value !== null && Number.isFinite(point.value) && point.isValid;
     const previous = segments.at(-1);
-    if (isPlottable && previous?.isPlottable && previous.value === point.value) {
+    const gapBeforeMs = previous
+      ? Date.parse(point.receivedAt) - Date.parse(previous.endAt)
+      : 0;
+    const isReadingGap =
+      gapBeforeMs > 24 * 60 * 60 * 1000 ||
+      (typicalInterval > 0 && gapBeforeMs > typicalInterval * 3);
+    if (
+      isPlottable &&
+      previous?.isPlottable &&
+      previous.value === point.value &&
+      !isReadingGap
+    ) {
       previous.endAt = point.receivedAt;
       previous.readingCount += 1;
       previous.sourceEnd = index;
       return;
     }
-    if (previous?.isPlottable) previous.endAt = point.receivedAt;
     segments.push({
       representative: point,
       value: point.value,
@@ -127,6 +193,7 @@ function compressChartPoints(points: TelemetryPoint[]): ChartSegment[] {
       isPlottable,
       startAt: point.receivedAt,
       endAt: point.receivedAt,
+      gapBeforeMs: isReadingGap ? gapBeforeMs : null,
       readingCount: 1,
       sourceStart: index,
       sourceEnd: index,
@@ -144,6 +211,7 @@ function segmentDescription(point: ChartSegment, unit: string) {
 }
 
 function TelemetryChart({
+  sensorId,
   metric,
   unit,
   points,
@@ -151,6 +219,7 @@ function TelemetryChart({
   activePointKey,
   onPointHover,
 }: {
+  sensorId: number;
   metric: string;
   unit: string;
   points: TelemetryPoint[];
@@ -189,8 +258,19 @@ function TelemetryChart({
   const minimum = values.length ? Math.min(...values) : 0;
   const maximum = values.length ? Math.max(...values) : 1;
   const spread = maximum - minimum || 1;
-  const toX = (index: number) =>
-    chartPoints.length < 2 ? 320 : 32 + (index / (chartPoints.length - 1)) * 576;
+  const timelineStart = Date.parse(chartPoints[0]?.startAt ?? "");
+  const timelineEnd = Date.parse(chartPoints.at(-1)?.endAt ?? "");
+  const toXTime = (time: number) =>
+    chartPoints.length < 2 || timelineEnd <= timelineStart
+      ? 320
+      : 32 + ((time - timelineStart) / (timelineEnd - timelineStart)) * 576;
+  const toX = (index: number) => {
+    const point = chartPoints[index];
+    if (!point) return 320;
+    const start = Date.parse(point.startAt);
+    const end = Date.parse(point.endAt);
+    return toXTime(start + (end - start) / 2);
+  };
   const toY = (value: number) => 176 - ((value - minimum) / spread) * 136;
   let drawing = false;
   let path = "";
@@ -199,14 +279,33 @@ function TelemetryChart({
       drawing = false;
       return;
     }
+    if (point.gapBeforeMs !== null) drawing = false;
     path += `${drawing ? "L" : "M"}${toX(index).toFixed(1)},${toY(point.value).toFixed(1)} `;
     drawing = true;
   });
+  const hasGaps = chartPoints.some((point) => point.gapBeforeMs !== null);
   const areaPath =
-    chartType === "área" && validPoints.length === chartPoints.length && path
+    chartType === "área" && validPoints.length === chartPoints.length && !hasGaps && path
       ? `${path}L${toX(chartPoints.length - 1).toFixed(1)},176 L${toX(0).toFixed(1)},176 Z`
       : "";
-  const barWidth = Math.max(2, (576 / Math.max(chartPoints.length, 1)) * 0.55);
+  const pointSpacings = chartPoints
+    .slice(1)
+    .map((_, index) => toX(index + 1) - toX(index))
+    .filter((spacing) => spacing > 0)
+    .sort((left, right) => left - right);
+  const typicalPointSpacing = pointSpacings.length
+    ? pointSpacings[Math.floor((pointSpacings.length - 1) / 2)]
+    : 24;
+  const barWidth = Math.max(2, Math.min(20, typicalPointSpacing * 0.55));
+  const gapAnnotations = chartPoints.flatMap((point, index) => {
+    if (index === 0 || point.gapBeforeMs === null) return [];
+    return [{
+      x1: toXTime(Date.parse(chartPoints[index - 1].endAt)),
+      x2: toXTime(Date.parse(point.startAt)),
+      duration: point.gapBeforeMs,
+      key: `${point.startAt}-${index}`,
+    }];
+  });
   const latest = points.at(-1);
   const latestValid = [...points].reverse().find(
     (point) => point.value !== null && Number.isFinite(point.value) && point.isValid,
@@ -229,7 +328,7 @@ function TelemetryChart({
         <div>
           <h3 className="text-sm font-semibold text-text">{metric}</h3>
           <p className="mt-1 text-caption text-text-muted">
-            Módulo {points[0]?.moduleId} · {points.length} registros · {segments.length} puntos graficados
+            Módulo {points[0]?.moduleId} · Sensor {sensorId} · {points.length} registros · {segments.length} puntos graficados
           </p>
         </div>
         <p className="text-right text-xs font-semibold text-primary">
@@ -245,13 +344,15 @@ function TelemetryChart({
         <svg
           viewBox="0 0 640 220"
           role="img"
-          aria-label={
+          aria-label={`${
             selectedOutsideLatestWindow
               ? `Gráfica de ${metric}, lecturas alrededor del punto seleccionado`
               : `Gráfica de ${metric}, últimas ${chartPoints.length} lecturas`
-          }
-          className="mt-3 h-44 w-full overflow-visible"
-          preserveAspectRatio="none"
+          }${
+            gapAnnotations.length ? `, con ${gapAnnotations.length} intervalos prolongados` : ""
+          }`}
+          className="mt-3 h-52 w-full overflow-visible"
+          preserveAspectRatio="xMidYMid meet"
         >
           <title>{metric} · {unit}</title>
           <line x1="32" x2="608" y1="40" y2="40" className="stroke-border" />
@@ -280,9 +381,9 @@ function TelemetryChart({
               point.value === null || !Number.isFinite(point.value) || !point.isValid ? null : (
                 <rect
                   key={`${point.representative.readingId}-${index}`}
-                  x={toX(index) - Math.max(barWidth, 12) / 2}
+                  x={toX(index) - barWidth / 2}
                   y={toY(point.value)}
-                  width={Math.max(barWidth, 12)}
+                  width={barWidth}
                   height={Math.max(1, 176 - toY(point.value))}
                   rx="1"
                   className={index === activeIndex ? "fill-primary stroke-surface" : "fill-primary"}
@@ -291,9 +392,7 @@ function TelemetryChart({
                   onFocus={() => onPointHover(point.representative)}
                   tabIndex={0}
                   aria-label={segmentDescription(point, unit)}
-                >
-                  <title>{segmentDescription(point, unit)}</title>
-                </rect>
+                />
               ),
             )
           ) : (
@@ -317,12 +416,48 @@ function TelemetryChart({
                       className="fill-primary stroke-surface"
                       strokeWidth={index === activeIndex ? 2 : 0}
                     />
-                    <title>{segmentDescription(point, unit)}</title>
                   </g>
                 ),
               )}
             </>
           )}
+          {gapAnnotations.map((gap) => (
+            <g key={gap.key} aria-hidden="true">
+              <line
+                x1={gap.x1}
+                x2={gap.x2}
+                y1="192"
+                y2="192"
+                className="stroke-primary"
+                strokeDasharray="3 2"
+                strokeWidth="1.5"
+              />
+              <line
+                x1={gap.x1}
+                x2={gap.x1}
+                y1="188"
+                y2="196"
+                className="stroke-primary"
+                strokeWidth="1.5"
+              />
+              <line
+                x1={gap.x2}
+                x2={gap.x2}
+                y1="188"
+                y2="196"
+                className="stroke-primary"
+                strokeWidth="1.5"
+              />
+              <text
+                x={(gap.x1 + gap.x2) / 2}
+                y="213"
+                textAnchor="middle"
+                className="fill-primary text-[9px] font-semibold"
+              >
+                {formatGapDuration(gap.duration)}
+              </text>
+            </g>
+          ))}
           {activePoint && activePoint.value !== null && (
             <g pointerEvents="none">
               <rect
@@ -367,7 +502,7 @@ function TelemetryChart({
         </svg>
       ) : (
         <p className="mt-4 rounded-md bg-surface-subtle p-4 text-xs text-text-muted">
-          No hay valores válidos para graficar en los últimos 30 días.
+          No hay valores válidos para graficar en este rango.
         </p>
       )}
       {latest && !latest.isValid && (
@@ -375,39 +510,6 @@ function TelemetryChart({
           La última lectura reportó una señal inválida.
         </p>
       )}
-      <details className="mt-3">
-        <summary className="cursor-pointer text-caption font-semibold text-primary">
-          Ver últimas mediciones
-        </summary>
-        <div className="mt-2 max-h-56 overflow-auto">
-          <table className="w-full text-left text-caption">
-            <thead className="sticky top-0 bg-surface text-text-muted">
-              <tr>
-                <th className="py-2 pr-2 font-medium">Fecha</th>
-                <th className="py-2 pr-2 font-medium">Valor</th>
-                <th className="py-2 font-medium">Estado</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {[...points].reverse().slice(0, 10).map((point, index) => (
-                <tr
-                  key={`${point.readingId}-${index}`}
-                  className={`cursor-pointer text-text ${
-                    pointKey(point) === activePointKey ? "bg-primary-soft" : ""
-                  }`}
-                  onMouseEnter={() => onPointHover(point)}
-                  onFocus={() => onPointHover(point)}
-                  tabIndex={0}
-                >
-                  <td className="py-2 pr-2">{formatDate(point.receivedAt)}</td>
-                  <td className="py-2 pr-2">{formatValue(point.value, unit)}</td>
-                  <td className="py-2">{point.isValid ? "Válida" : "Inválida"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
     </article>
   );
 }
@@ -417,19 +519,25 @@ export function TelemetryDashboard({
   emptyMessage = "Todavía no hay lecturas de sensores en los últimos 30 días.",
   chartType = "línea",
   historyPoints,
+  sensorPreferences = {},
+  rangeAnchor,
 }: {
   points: TelemetryPoint[];
   emptyMessage?: string;
   chartType?: TelemetryChartType;
   historyPoints?: TelemetryPoint[];
+  sensorPreferences?: Record<number, SensorChartPreference>;
+  rangeAnchor: string;
 }) {
   const [activePointKey, setActivePointKey] = useState<string | null>(null);
   const [filters, setFilters] = useState(defaultTelemetryHistoryFilters);
-  const filteredPoints = filterTelemetryPoints(points, filters);
-  const chartPoints =
-    filters.rowLimit === "all"
-      ? filteredPoints
-      : filteredPoints.slice(0, Number(filters.rowLimit));
+  const referenceTime = Date.parse(rangeAnchor);
+  const rangedPoints = filterBySensorRange(points, sensorPreferences, referenceTime);
+  const rangedHistoryPoints = historyPoints
+    ? filterBySensorRange(historyPoints, sensorPreferences, referenceTime)
+    : undefined;
+  const filteredPoints = filterTelemetryPoints(rangedPoints, filters);
+  const chartPoints = limitTelemetryReadings(filteredPoints, filters.rowLimit);
   const series = groupSeries(chartPoints);
   if (!points.length) {
     return (
@@ -442,14 +550,19 @@ export function TelemetryDashboard({
   return (
     <section className="flex flex-col gap-3" aria-label="Historial y gráficas de telemetría">
       {series.length ? (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div
+          className={`grid gap-3 ${
+            series.length === 1 ? "" : "lg:grid-cols-2"
+          }`}
+        >
           {series.map((item) => (
             <TelemetryChart
-              key={`${item.moduleId}-${item.sensorId}-${item.metric}-${item.unit}`}
+              key={`${item.sensorId}-${item.metric}-${item.unit}`}
+              sensorId={item.sensorId}
               metric={item.metric}
               unit={item.unit}
               points={item.points}
-              chartType={chartType}
+              chartType={sensorPreferences[item.sensorId]?.chartType ?? chartType}
               activePointKey={activePointKey}
               onPointHover={(point) => setActivePointKey(pointKey(point))}
             />
@@ -465,7 +578,7 @@ export function TelemetryDashboard({
       )}
       {historyPoints && (
         <RecentTelemetryTable
-          points={historyPoints}
+          points={rangedHistoryPoints ?? []}
           activePointKey={activePointKey}
           onPointHover={(point) => setActivePointKey(pointKey(point))}
           filters={filters}
@@ -511,10 +624,9 @@ export function RecentTelemetryTable({
     a.localeCompare(b, "es"),
   );
   const filteredPoints = filterTelemetryPoints(points, activeFilters);
-  const visiblePoints =
-    activeFilters.rowLimit === "all"
-      ? filteredPoints
-      : filteredPoints.slice(0, Number(activeFilters.rowLimit));
+  const visiblePoints = limitTelemetryReadings(filteredPoints, activeFilters.rowLimit);
+  const visibleReadingCount = countTelemetryReadings(visiblePoints);
+  const filteredReadingCount = countTelemetryReadings(filteredPoints);
 
   if (!points.length) return null;
   return (
@@ -588,7 +700,7 @@ export function RecentTelemetryTable({
           Limpiar filtros
         </button>
         <p className="ml-auto text-caption text-text-muted" aria-live="polite">
-          {visiblePoints.length} de {filteredPoints.length} lecturas
+          {visibleReadingCount} de {filteredReadingCount} lecturas
         </p>
       </div>
       <table className="w-full min-w-[42rem] border-collapse text-left text-xs">

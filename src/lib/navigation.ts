@@ -52,8 +52,13 @@ const miEspacio = (base: string): NavSection => ({
     { label: "Mis módulos", href: `${base}/modulos`, icon: Cpu },
     { label: "Mis visualizaciones", href: `${base}/visualizaciones`, icon: ChartNoAxesColumn },
     { label: "Mis grupos", href: `${base}/grupos`, icon: Users },
-    { label: "Mis solicitudes", href: `${base}/solicitudes`, icon: Inbox },
   ],
+});
+
+const solicitudes = (base: string): NavSection => ({
+  kind: "links",
+  title: "SOLICITUDES",
+  items: [{ label: "Mis solicitudes", href: `${base}/solicitudes`, icon: Inbox }],
 });
 
 export const ROLES: Record<Role, RoleConfig> = {
@@ -106,6 +111,7 @@ export const ROLES: Record<Role, RoleConfig> = {
         types: ["Temperatura · Humedad", "Luz · Gas · Audio · Cámara"],
       },
       miEspacio("/espacio"),
+      solicitudes("/espacio"),
     ],
   },
 
@@ -129,12 +135,19 @@ export const ROLES: Record<Role, RoleConfig> = {
       miEspacio("/coordinador"),
       {
         kind: "links",
+        title: "SOLICITUDES",
+        items: [
+          { label: "Mis solicitudes", href: "/coordinador/solicitudes", icon: Inbox },
+          { label: "Solicitudes del grupo", href: "/coordinador/grupo/solicitudes", icon: Inbox },
+        ],
+      },
+      {
+        kind: "links",
         title: "GESTIÓN DE MI GRUPO",
         items: [
           { label: "Resumen del grupo", href: "/coordinador/grupo/resumen" },
           { label: "Módulos del grupo", href: "/coordinador/grupo/modulos" },
           { label: "Miembros", href: "/coordinador/grupo/miembros" },
-          { label: "Solicitudes del grupo", href: "/coordinador/grupo/solicitudes" },
           { label: "Configuración del grupo", href: "/coordinador/grupo/configuracion" },
           { label: "Registro de cambios", href: "/coordinador/grupo/cambios" },
         ],
@@ -173,13 +186,17 @@ export const ROLES: Record<Role, RoleConfig> = {
       },
       {
         kind: "links",
+        title: "SOLICITUDES",
+        items: [{ label: "Revisar solicitudes", href: "/admin/solicitudes", icon: Inbox }],
+      },
+      {
+        kind: "links",
         title: "ADMINISTRACIÓN GLOBAL",
         items: [
           { label: "Resumen global", href: "/admin/resumen" },
           { label: "Usuarios y permisos", href: "/admin/usuarios" },
           { label: "Grupos", href: "/admin/grupos" },
           { label: "Módulos", href: "/admin/modulos" },
-          { label: "Solicitudes", href: "/admin/solicitudes" },
           { label: "Catálogos", href: "/admin/catalogos" },
           { label: "Auditoría global", href: "/admin/auditoria" },
         ],

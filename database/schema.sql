@@ -337,6 +337,7 @@ CREATE TABLE visualizacion (
   PRIMARY KEY (id_visualizacion),
   KEY idx_visualizacion_usuario (id_usuario),
   KEY idx_visualizacion_sensor (id_sensor),
+  UNIQUE KEY uq_visualizacion_usuario_sensor (id_usuario, id_sensor),
   CONSTRAINT fk_visualizacion_sensor
     FOREIGN KEY (id_sensor) REFERENCES sensores (id_sensor)
     ON DELETE CASCADE ON UPDATE CASCADE,

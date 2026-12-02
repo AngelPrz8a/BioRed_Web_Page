@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import {
   getGroupDetailForUser,
   getUserGroupCreationStatus,
+  listGroupsForUser,
   listManageableModules,
   listManagedGroups,
   type GroupDetailData,
@@ -908,7 +909,13 @@ export async function CoordinatorPersonalModulesPage() {
       </section>
     );
   }
-  const modules = await listManageableModules(user);
+  const [modules, memberships] = await Promise.all([
+    listManageableModules(user),
+    listGroupsForUser(user, "member"),
+  ]);
+  const memberGroups = memberships
+    .filter((group) => group.my_status === "activo")
+    .map(({ id_grupo, nombre }) => ({ id_grupo, nombre }));
 
   return (
     <section className="flex w-full flex-col gap-6">
@@ -919,7 +926,8 @@ export async function CoordinatorPersonalModulesPage() {
             <h1 className="text-[1.8125rem] tracking-[-0.05rem] text-text">Módulos administrables</h1>
             <p className="max-w-3xl text-[0.8125rem] leading-[1.55] text-text-muted">
               Administra los módulos que te pertenecen y los asociados a los grupos que coordinas.
-              Las lecturas históricas nunca se eliminan.
+              Puedes asociar tus módulos a grupos donde tengas membresía activa. Las lecturas
+              históricas nunca se eliminan.
             </p>
           </div>
           <RefreshDataButton />
@@ -957,7 +965,23 @@ export async function CoordinatorPersonalModulesPage() {
                   </td>
                   <td className="px-4 py-3.5 text-text-muted">{moduleVisibilityLabel(module.visibilidad)}</td>
                   <td className="px-4 py-3.5">
-                    <ManageModuleControls module={module} />
+                    <ManageModuleControls
+                      module={module}
+                      groups={
+                        module.id_propietario === user.id_usuario &&
+                        module.id_grupo !== null &&
+                        !memberGroups.some((group) => group.id_grupo === module.id_grupo)
+                          ? [
+                              ...memberGroups,
+                              {
+                                id_grupo: module.id_grupo,
+                                nombre: module.group_name || `Grupo ${module.id_grupo}`,
+                              },
+                            ]
+                          : memberGroups
+                      }
+                      canChangeGroup={module.id_propietario === user.id_usuario}
+                    />
                   </td>
                 </tr>
               ))}

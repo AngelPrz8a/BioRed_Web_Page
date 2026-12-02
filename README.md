@@ -38,11 +38,15 @@ Al actualizar una instalación existente que aún no tiene estaciones, ejecuta u
 `npm run migrate:stations`. Es una migración aditiva: crea la tabla de estaciones y conserva los
 datos actuales. Para recibir lecturas de sensores, ejecuta también `npm run migrate:telemetry`;
 añade el hash de credenciales de dispositivo y las tablas de telemetría sin eliminar datos.
+Para que cada usuario conserve una sola configuración por sensor, ejecuta `npm run migrate:visualizations`;
+conserva la configuración más reciente de cada usuario y sensor y elimina las anteriores duplicadas.
 
 Los archivos de datos locales preexistentes en `.biored` se conservan, pero la aplicación ya no
 los lee ni escribe. La fuente de datos es MySQL. El backend guarda la telemetría que recibe; las
-lecturas públicas y los módulos autorizados muestran gráficas e historial de los últimos 30 días.
-Las lecturas no tienen aún una política automática de eliminación.
+lecturas públicas y los módulos autorizados consultan telemetría de los últimos 30 días. Cada
+detalle de módulo muestra simultáneamente los gráficos de sus métricas; `Mis visualizaciones`
+guarda el tipo y el rango por usuario y sensor, y el filtro de variable determina qué métricas se
+ven. Las lecturas no tienen aún una política automática de eliminación.
 
 ## Rutas principales
 
@@ -66,12 +70,15 @@ renovar la clave si se pierde o se compromete. Configura el firmware para enviar
 `device_uid` y la clave en el encabezado `x-api-key`. El registro web no configura la red Wi-Fi ni
 instala firmware en el ESP32. En producción, comunica con la API mediante HTTPS.
 
-En **Mis módulos**, coordinadores de grupo y administración global pueden crear y editar módulos,
-estaciones y sensores dentro de su alcance. Los cambios se guardan en auditoría. Antes de borrar,
-la API comprueba las lecturas históricas: si existen, responde con conflicto y conserva el
-dispositivo y sus datos. Los coordinadores solo administran módulos de grupos que coordinan; la
-administración global puede operar sobre cualquier módulo. El tipo de un sensor con lecturas no se
-puede cambiar, aunque sí su alias.
+En **Mis módulos**, cada propietario puede administrar sus módulos, estaciones y sensores. Desde
+la administración de un módulo puede asociarlo explícitamente a un grupo donde tenga membresía
+activa; al seleccionarlo, la visibilidad privada cambia a **Grupo** para que sus miembros puedan
+consultarlo, aunque el propietario puede elegir otra visibilidad. Los coordinadores pueden
+administrar módulos de grupos que coordinan y la administración global puede operar sobre
+cualquier módulo. Los cambios se guardan en auditoría. Antes de borrar, la API comprueba las
+lecturas históricas: si existen,
+responde con conflicto y conserva el dispositivo y sus datos. El tipo de un sensor con lecturas no
+se puede cambiar, aunque sí su alias.
 
 El firmware puede enviar lecturas con `POST /api/v1/readings/ingest` o el alias
 `POST /api/v1/lecturas`, con `Content-Type: application/json`. La API valida el contrato de
@@ -88,9 +95,13 @@ puede aprobarlas o rechazarlas mediante
 `PATCH /api/groups/{id}/requests/{requestId}`; la aprobación crea o reactiva la membresía. Las
 solicitudes pendientes se muestran al solicitante y no se pueden duplicar para el mismo grupo.
 
-Todos los trámites, incluido `cambio_rol_global` para solicitar el rol de coordinador, se guardan
-en la tabla existente `solicitudes` y aparecen en el mismo historial con su estado y respuesta.
-Administración los resuelve mediante `PATCH /api/admin/requests/{id}`. Una vez coordinador, el
+El menú lateral centraliza el acceso a **Solicitudes**: cada persona consulta sus trámites y envía
+solicitudes de cambio de rol o acceso a módulos desde **Mis solicitudes**. Los ingresos a grupos se
+solicitan desde la ficha del grupo; coordinadores y administración tienen secciones propias para
+revisar las solicitudes recibidas. Todos los trámites, incluido `cambio_rol_global` para solicitar
+el rol de coordinador, se guardan en la tabla existente `solicitudes` y aparecen en el mismo
+historial con su estado y respuesta. Administración los resuelve mediante
+`PATCH /api/admin/requests/{id}`. Una vez coordinador, el
 usuario puede crear grupos con `POST /api/groups` sin suscripción o membresía previa; se crea su
 membresía coordinadora para ese grupo. Al cambiar su rol global a `usuario`, administración retira
 también sus roles de coordinador dentro de grupos y conserva sus membresías como miembro.
